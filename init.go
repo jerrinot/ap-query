@@ -195,9 +195,20 @@ func writeSkill(baseDir, agent, content string, force, project bool) {
 	fmt.Fprintf(os.Stderr, "Skill installed: %s\n", skillPath)
 }
 
+// Discovery seams. Tests replace them so that findAsprof does not depend on what the host
+// machine has on PATH or in the system directories.
+var (
+	lookPath         = exec.LookPath
+	asprofSystemDirs = []string{
+		"/opt/async-profiler/bin",
+		"/opt/homebrew/bin",
+		"/usr/local/bin",
+	}
+)
+
 func findAsprof() string {
 	// Try PATH first
-	p, err := exec.LookPath("asprof")
+	p, err := lookPath("asprof")
 	if err == nil {
 		abs, err := filepath.Abs(p)
 		if err == nil {
@@ -217,11 +228,7 @@ func findAsprof() string {
 }
 
 func asprofSearchDirs() []string {
-	dirs := []string{
-		"/opt/async-profiler/bin",
-		"/opt/homebrew/bin",
-		"/usr/local/bin",
-	}
+	dirs := append([]string(nil), asprofSystemDirs...)
 
 	home, err := os.UserHomeDir()
 	if err == nil {

@@ -1931,9 +1931,46 @@ func TestSkillTemplateRendering(t *testing.T) {
 // TestFindAsprof
 // ---------------------------------------------------------------------------
 
+// isolateAsprofDiscovery makes findAsprof see only the given home directory: nothing on PATH
+// and no system directories. It restores the seams when the test ends.
+func isolateAsprofDiscovery(t *testing.T, home string) {
+	t.Helper()
+	t.Setenv("HOME", home)
+	origLookPath, origSystemDirs := lookPath, asprofSystemDirs
+	lookPath = func(string) (string, error) { return "", exec.ErrNotFound }
+	asprofSystemDirs = nil
+	t.Cleanup(func() {
+		lookPath, asprofSystemDirs = origLookPath, origSystemDirs
+	})
+}
+
 func TestFindAsprof(t *testing.T) {
-	// Smoke test: should not panic regardless of whether asprof is installed
-	_ = findAsprof()
+	home := t.TempDir()
+	isolateAsprofDiscovery(t, home)
+
+	if got := findAsprof(); got != "" {
+		t.Fatalf("expected no asprof, got %q", got)
+	}
+
+	// a search directory under the home wins once it exists
+	binDir := filepath.Join(home, ".ap-query", "bin")
+	if err := os.MkdirAll(binDir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	inHome := filepath.Join(binDir, "asprof")
+	if err := os.WriteFile(inHome, []byte("#!/bin/sh\n"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if got := findAsprof(); got != inHome {
+		t.Fatalf("expected %q from the home search dirs, got %q", inHome, got)
+	}
+
+	// PATH takes precedence over the search directories
+	onPath := filepath.Join(home, "on-path", "asprof")
+	lookPath = func(string) (string, error) { return onPath, nil }
+	if got := findAsprof(); got != onPath {
+		t.Fatalf("expected %q from PATH, got %q", onPath, got)
+	}
 }
 
 // ---------------------------------------------------------------------------
@@ -5353,9 +5390,8 @@ func TestUpdateInstalledSkillsStaleAsprofFallsBack(t *testing.T) {
 	}
 
 	tmpHome := t.TempDir()
-	origHome := os.Getenv("HOME")
-	os.Setenv("HOME", tmpHome)
-	defer os.Setenv("HOME", origHome)
+	// The fallback must come from ~/.ap-query/bin, not from an asprof the host happens to have.
+	isolateAsprofDiscovery(t, tmpHome)
 
 	// Install a SKILL.md with a stale (nonexistent) asprof path.
 	dir := skillDir("claude", tmpHome, false)
