@@ -247,8 +247,12 @@ func preprocessProfile(opts preprocessOpts) (*profileContext, error) {
 		}
 	}
 
+	// timeline and spans work on timed events and apply the thread and idle filters themselves,
+	// the stackFile post-processing below is for the stack-based commands.
+	usesTimedEvents := cmd == "timeline" || cmd == "spans"
+
 	// Thread filter (skipped for timeline — it does its own).
-	if opts.thread != "" && cmd != "timeline" {
+	if opts.thread != "" && !usesTimedEvents {
 		totalBefore := sf.totalSamples
 		sf = sf.filterByThread(opts.thread)
 		if totalBefore > 0 {
@@ -258,7 +262,7 @@ func preprocessProfile(opts preprocessOpts) (*profileContext, error) {
 	}
 
 	// Idle filter (skipped for timeline — it does its own).
-	if opts.noIdle && cmd != "timeline" {
+	if opts.noIdle && !usesTimedEvents {
 		totalBefore := sf.totalSamples
 		sf = sf.filterIdle()
 		if totalBefore > 0 {
@@ -295,7 +299,7 @@ func preprocessProfile(opts preprocessOpts) (*profileContext, error) {
 	}
 
 	// Idle hint for wall profiles.
-	if eventType == "wall" && !opts.noIdle {
+	if eventType == "wall" && !opts.noIdle && !usesTimedEvents {
 		idleCount := 0
 		for i := range sf.stacks {
 			st := &sf.stacks[i]

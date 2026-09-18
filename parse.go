@@ -232,7 +232,7 @@ type parsedProfile struct {
 	spanNanos     int64                   // total recording span from chunk header scan
 	execEventName string                  // resolved name for ExecutionSample (e.g. "cpu", "branch-misses")
 	spans         []spanEvent             // profiler.Span events, nil unless collected
-	spanEventSeen bool                    // the recording contains profiler.Span metadata
+	spanEventSeen bool                    // at least one profiler.Span event was parsed
 }
 
 // cachedStackTrace stores a resolved stacktrace in root->leaf order plus
@@ -574,7 +574,7 @@ func parseJFRData(path string, stackEvents map[string]struct{}, opts parseOpts) 
 			if collectSpans {
 				hdr := p.ChunkHeader()
 				spans = append(spans, spanEvent{
-					offsetNanos:   ticksToNanos(p.Span.StartTime, hdr.StartTicks, hdr.StartNanos, uint64(originNanos), hdr.TicksPerSecond),
+					offsetNanos:   spanTicksToNanos(p.Span.StartTime, hdr.StartTicks, hdr.StartNanos, uint64(originNanos), hdr.TicksPerSecond),
 					durationNanos: ticksDurationToNanos(p.Span.Duration, hdr.TicksPerSecond),
 					tid:           uint64(p.Span.EventThread),
 					thread:        resolveThread(p, p.Span.EventThread),
@@ -681,6 +681,21 @@ func resolveString(p *parser.Parser, ref types.StringRef) string {
 		return ""
 	}
 	return p.Strings.String[idx].String
+}
+
+// spanTicksToNanos is ticksToNanos for events whose start may precede the chunk they are
+// written in. A span is written when it ends, so one that straddles a chunk rotation starts
+// before the header StartTicks of its chunk; the unsigned delta in ticksToNanos would wrap.
+func spanTicksToNanos(startTicks, hdrStartTicks, hdrStartNanos, originNanos, tps uint64) int64 {
+	if tps == 0 {
+		return 0
+	}
+	delta := int64(startTicks - hdrStartTicks) // two's complement: negative when the span started earlier
+	sec := delta / int64(tps)
+	rem := delta % int64(tps)
+	return int64(hdrStartNanos-originNanos) +
+		sec*1_000_000_000 +
+		rem*1_000_000_000/int64(tps)
 }
 
 // ticksDurationToNanos converts a tick count of the recording clock to nanoseconds.

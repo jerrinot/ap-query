@@ -52,7 +52,14 @@ slowest commit or request, then drill down with --span TAG on hot/tree/callers/t
 			if list {
 				cmdSpansList(pctx, filter, top)
 			} else {
-				cmdSpansSummary(pctx, filter, top)
+				events := pctx.parsed.timedEvents[pctx.eventType]
+				if shared.thread != "" {
+					events = filterEventsByThread(events, shared.thread)
+				}
+				if shared.noIdle {
+					events = filterIdleEvents(events)
+				}
+				cmdSpansSummary(pctx, events, filter, top)
 			}
 			return nil
 		},
@@ -69,8 +76,20 @@ type spanTagStats struct {
 	total    int64
 	longest  int64
 	samples  int
-	threads  map[string]struct{}
-	poolHint map[string]int // samples by normalized thread name, for the pools column
+	threads  map[uint64]struct{} // by tid: names can be empty or shared by restarted threads
+	poolHint map[string]int      // samples by normalized thread name, for the pools column
+}
+
+// filterEventsByThread keeps the events of threads whose name contains the substring, the same
+// match as stackFile.filterByThread.
+func filterEventsByThread(events []timedEvent, thread string) []timedEvent {
+	var out []timedEvent
+	for i := range events {
+		if strings.Contains(events[i].thread, thread) {
+			out = append(out, events[i])
+		}
+	}
+	return out
 }
 
 // samplesInSpans counts, per tag, the samples of the selected event that fall inside a span with
@@ -115,21 +134,26 @@ func samplesInSpans(spans []spanEvent, events []timedEvent, stats map[string]*sp
 		b := 0
 		for _, e := range samples {
 			for b < len(bounds) && bounds[b].nanos <= e.offsetNanos {
-				open[bounds[b].tag] += bounds[b].delta
+				tag := bounds[b].tag
+				if n := open[tag] + bounds[b].delta; n > 0 {
+					open[tag] = n
+				} else {
+					// keep the map to the tags open right now, threads with many short-lived
+					// tags (one per query) would otherwise scan every tag ever seen per sample
+					delete(open, tag)
+				}
 				b++
 			}
-			for tag, n := range open {
-				if n > 0 {
-					st := stats[tag]
-					st.samples += e.weight
-					st.poolHint[threadGroupName(e.thread)] += e.weight
-				}
+			for tag := range open {
+				st := stats[tag]
+				st.samples += e.weight
+				st.poolHint[threadGroupName(e.thread)] += e.weight
 			}
 		}
 	}
 }
 
-func cmdSpansSummary(pctx *profileContext, filter *spanFilter, top int) {
+func cmdSpansSummary(pctx *profileContext, events []timedEvent, filter *spanFilter, top int) {
 	stats := make(map[string]*spanTagStats)
 	for i := range pctx.parsed.spans {
 		s := &pctx.parsed.spans[i]
@@ -138,7 +162,7 @@ func cmdSpansSummary(pctx *profileContext, filter *spanFilter, top int) {
 		}
 		st := stats[s.tag]
 		if st == nil {
-			st = &spanTagStats{tag: s.tag, threads: make(map[string]struct{}), poolHint: make(map[string]int)}
+			st = &spanTagStats{tag: s.tag, threads: make(map[uint64]struct{}), poolHint: make(map[string]int)}
 			stats[s.tag] = st
 		}
 		st.count++
@@ -146,13 +170,13 @@ func cmdSpansSummary(pctx *profileContext, filter *spanFilter, top int) {
 		if s.durationNanos > st.longest {
 			st.longest = s.durationNanos
 		}
-		st.threads[s.thread] = struct{}{}
+		st.threads[s.tid] = struct{}{}
 	}
 	if len(stats) == 0 {
 		fmt.Println("No spans match.")
 		return
 	}
-	samplesInSpans(pctx.parsed.spans, pctx.parsed.timedEvents[pctx.eventType], stats)
+	samplesInSpans(pctx.parsed.spans, events, stats)
 
 	rows := make([]*spanTagStats, 0, len(stats))
 	for _, st := range stats {
@@ -169,7 +193,7 @@ func cmdSpansSummary(pctx *profileContext, filter *spanFilter, top int) {
 	})
 
 	totalSamples := 0
-	for _, e := range pctx.parsed.timedEvents[pctx.eventType] {
+	for _, e := range events {
 		totalSamples += e.weight
 	}
 	fmt.Printf("Span tags: %d (%s samples: %d in window)\n", len(rows), pctx.eventType, totalSamples)
@@ -221,8 +245,12 @@ func cmdSpansList(pctx *profileContext, filter *spanFilter, top int) {
 	}
 }
 
-// formatSpanDuration prints a duration with three significant digits, e.g. 327ms, 1.41s, 2m03s.
+// formatSpanDuration prints a duration in the unit that fits it: 850us, 327ms, 1.41s, 12.50s, 2m03s.
+// Negative values are clamped to zero, like formatDuration.
 func formatSpanDuration(nanos int64) string {
+	if nanos < 0 {
+		nanos = 0
+	}
 	d := time.Duration(nanos)
 	switch {
 	case d < time.Millisecond:

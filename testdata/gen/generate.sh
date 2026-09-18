@@ -11,6 +11,7 @@ SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 TESTDATA_DIR="$(dirname "$SCRIPT_DIR")"
 WORKLOAD="$SCRIPT_DIR/Workload.java"
 MULTICHUNK_WORKLOAD="$SCRIPT_DIR/MultiChunkWorkload.java"
+SPAN_WORKLOAD="$SCRIPT_DIR/SpanWorkload.java"
 
 # Find libasyncProfiler.so
 if [[ $# -ge 1 ]]; then
@@ -43,7 +44,7 @@ echo "Output directory: $TESTDATA_DIR"
 
 # Compile workload
 echo "Compiling workload generators..."
-javac -d "$SCRIPT_DIR" "$WORKLOAD" "$MULTICHUNK_WORKLOAD"
+javac -d "$SCRIPT_DIR" "$WORKLOAD" "$MULTICHUNK_WORKLOAD" "$SPAN_WORKLOAD" "$SCRIPT_DIR"/one/profiler/*.java
 
 # Helper: profile with given agent options and output file
 profile() {
@@ -55,7 +56,7 @@ profile() {
 
     echo "Generating $basename ($main_class, $agent_opts)..."
     java -agentpath:"$AP_LIB"="$agent_opts" \
-         -cp "$SCRIPT_DIR" "$main_class"
+         -cp "$SCRIPT_DIR" "$main_class" "${@:4}"
 
     if [[ ! -f "$outfile" ]]; then
         echo "ERROR: $outfile was not created"
@@ -85,6 +86,11 @@ profile "$TESTDATA_DIR/multi.jfr" "start,cpu,alloc,lock,wall,file=$TESTDATA_DIR/
 # Multi-chunk CPU fixture (5s chunks, alternating hot methods every 1s)
 profile "$TESTDATA_DIR/multichunk.jfr" "start,event=cpu,file=$TESTDATA_DIR/multichunk.jfr,chunktime=5,chunksize=262144" "MultiChunkWorkload"
 
+# Span fixtures (profiler.Span events, need async-profiler 4.5+): single chunk, and 5s chunks
+# with spans straddling chunk rotations
+profile "$TESTDATA_DIR/spans.jfr" "start,event=cpu,interval=1ms,file=$TESTDATA_DIR/spans.jfr" "SpanWorkload" single
+profile "$TESTDATA_DIR/spans-multichunk.jfr" "start,event=cpu,interval=1ms,file=$TESTDATA_DIR/spans-multichunk.jfr,chunktime=5,chunksize=262144" "SpanWorkload" multichunk
+
 # Gzip files larger than 500KB
 echo ""
 echo "Checking file sizes..."
@@ -105,7 +111,7 @@ AP_QUERY="${AP_QUERY:-go run $SCRIPT_DIR/../..}"
 for f in "$TESTDATA_DIR"/cpu.jfr* "$TESTDATA_DIR"/wall.jfr* "$TESTDATA_DIR"/alloc.jfr* \
          "$TESTDATA_DIR"/lock.jfr* "$TESTDATA_DIR"/branch-misses.jfr* \
          "$TESTDATA_DIR"/branch-misses-all.jfr* "$TESTDATA_DIR"/multi.jfr* \
-         "$TESTDATA_DIR"/multichunk.jfr*; do
+         "$TESTDATA_DIR"/multichunk.jfr* "$TESTDATA_DIR"/spans.jfr* "$TESTDATA_DIR"/spans-multichunk.jfr*; do
     if [[ -f "$f" ]]; then
         echo "  $(basename "$f"):"
         $AP_QUERY events "$f" 2>&1 | sed 's/^/    /'

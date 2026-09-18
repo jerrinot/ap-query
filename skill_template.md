@@ -113,7 +113,7 @@ samples to the work they belong to, across every thread that worked on it.
 - `{{AP_QUERY_PATH}} spans profile.jfr` — one row per tag: samples of the selected event
   inside the tag's spans (sorted by that), share of all samples, number of spans, total and
   longest duration, threads, and the thread pools the samples ran on. Answers "who owns the
-  work in this recording". Combine with `--from`/`--to` to scope the samples.
+  work in this recording". `--from`/`--to`, `-t THREAD` and `--no-idle` scope the samples counted.
 - `{{AP_QUERY_PATH}} spans profile.jfr --list --span 'trades~9:.*' --top 10` — the longest
   spans, with UTC start time and offset. Finds the slowest commit/request.
 - `--span REGEX` on `hot`, `tree`, `callers`, `threads`, `timeline`, ... keeps only samples that
