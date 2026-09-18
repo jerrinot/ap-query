@@ -107,6 +107,11 @@ func samplesInSpans(spans []spanEvent, events []timedEvent, stats map[string]*sp
 		if _, ok := stats[s.tag]; !ok {
 			continue
 		}
+		// A zero-length [start, end) interval covers no samples. Adding separate
+		// end/start boundaries at the same timestamp would leave the tag open.
+		if s.durationNanos <= 0 {
+			continue
+		}
 		byTid[s.tid] = append(byTid[s.tid],
 			boundary{s.offsetNanos, s.tag, 1},
 			boundary{s.offsetNanos + s.durationNanos, s.tag, -1})

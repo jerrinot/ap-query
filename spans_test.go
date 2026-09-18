@@ -122,6 +122,20 @@ func TestSpanIndexContains(t *testing.T) {
 	}
 }
 
+func TestSamplesInSpansIgnoresZeroDuration(t *testing.T) {
+	stats := map[string]*spanTagStats{
+		"zero": {tag: "zero", poolHint: make(map[string]int)},
+	}
+	spans := []spanEvent{{tid: 1, offsetNanos: 100, durationNanos: 0, tag: "zero"}}
+	events := []timedEvent{{tid: 1, offsetNanos: 100, thread: "worker", weight: 1}}
+
+	samplesInSpans(spans, events, stats)
+
+	if got := stats["zero"].samples; got != 0 {
+		t.Fatalf("zero-duration span counted %d samples", got)
+	}
+}
+
 func TestSpanTicksToNanos(t *testing.T) {
 	const tps = 3_000_000_000 // TSC-like frequency that does not divide 1e9
 	const hdrNanos = 10_000_000_000
