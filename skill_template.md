@@ -103,6 +103,29 @@ distribution across threads to help pick the right filter.
 Use `--group` with `threads` to aggregate by normalized name
 (e.g. all `pool-1-thread-N` merge into `pool-thread`).
 
+## Spans (`spans`, `--span`, `--span-min`)
+
+Applications instrumented with the async-profiler 4.5+ Span API record `profiler.Span`
+events: a time interval on one thread labeled with a tag, e.g. a table name, a query id
+(`q:18`), a client (`client:admin@10.0.0.5`) or a commit (`trades~9:1837`). Spans attribute
+samples to the work they belong to, across every thread that worked on it.
+
+- `{{AP_QUERY_PATH}} spans profile.jfr` — one row per tag: samples of the selected event
+  inside the tag's spans (sorted by that), share of all samples, number of spans, total and
+  longest duration, threads, and the thread pools the samples ran on. Answers "who owns the
+  work in this recording". Combine with `--from`/`--to` to scope the samples.
+- `{{AP_QUERY_PATH}} spans profile.jfr --list --span 'trades~9:.*' --top 10` — the longest
+  spans, with UTC start time and offset. Finds the slowest commit/request.
+- `--span REGEX` on `hot`, `tree`, `callers`, `threads`, `timeline`, ... keeps only samples that
+  fall inside a matching span on the same thread. The regex must match the whole tag, so
+  `--span 'trades~9'` is exact and `--span 'trades~9.*'` also matches its commits.
+- `--span-min DURATION` keeps samples inside spans that lasted at least that long, e.g.
+  `--span 'q:.*' --span-min 500ms` = what slow queries were doing.
+- Spans are per thread: a sample matches when a span was open on its own thread. Nested spans
+  count once. Tags are free text set by the application; use `spans` to discover them.
+- Wall-clock recordings include idle threads, so shares in `spans` are small; compare rows
+  against each other, or use `--event cpu`.
+
 ## Output options
 
 Use `--fqn` to show fully-qualified class names (e.g. `java.util.HashMap.resize` instead of

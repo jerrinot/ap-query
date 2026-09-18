@@ -51,13 +51,16 @@ type profileContext struct {
 }
 
 type preprocessOpts struct {
-	eventFlag string
-	thread    string
-	fromStr   string
-	toStr     string
-	noIdle    bool
-	path      string
-	command   string
+	eventFlag    string
+	thread       string
+	fromStr      string
+	toStr        string
+	noIdle       bool
+	spanTag      string // --span: keep samples inside spans whose tag matches this regex
+	spanMin      string // --span-min: ... and that lasted at least this long
+	collectSpans bool   // the command needs parsed.spans
+	path         string
+	command      string
 }
 
 func preprocessProfile(opts preprocessOpts) (*profileContext, error) {
@@ -81,6 +84,21 @@ func preprocessProfile(opts preprocessOpts) (*profileContext, error) {
 	fromNanos := window.fromNanos
 	toNanos := window.toNanos
 	needTimed := window.specified
+
+	spanFilter, err := parseSpanFilter(opts.spanTag, opts.spanMin)
+	if err != nil {
+		return nil, err
+	}
+	if spanFilter != nil {
+		if detectFormat(opts.path) != formatJFR {
+			return nil, fmt.Errorf("--span/--span-min require a JFR file (spans are async-profiler JFR events)")
+		}
+		needTimed = true
+	}
+	if opts.collectSpans {
+		// the spans command counts samples inside spans, which needs per-sample timestamps
+		needTimed = true
+	}
 
 	path := opts.path
 	cmd := opts.command
@@ -114,7 +132,7 @@ func preprocessProfile(opts preprocessOpts) (*profileContext, error) {
 		if eventExplicit {
 			eventsToParse = singleEventType(eventType)
 		}
-		po := parseOpts{warnLargeCount: true}
+		po := parseOpts{warnLargeCount: true, spanFilter: spanFilter, collectSpans: opts.collectSpans}
 		if needTimed {
 			po.collectTimestamps = true
 			po.fromNanos = fromNanos
@@ -126,6 +144,9 @@ func preprocessProfile(opts preprocessOpts) (*profileContext, error) {
 			return nil, err
 		}
 
+		if spanFilter != nil && !parsed.spanEventSeen {
+			fmt.Fprintln(os.Stderr, "warning: recording has no profiler.Span events (needs async-profiler 4.5+ and an instrumented application); result will be empty")
+		}
 		if fromNanos >= 0 && parsed.spanNanos > 0 && fromNanos >= parsed.spanNanos {
 			fmt.Fprintf(os.Stderr, "warning: --from %s is beyond recording duration (%s); result will be empty\n",
 				opts.fromStr, formatDuration(parsed.spanNanos))
@@ -251,6 +272,17 @@ func preprocessProfile(opts preprocessOpts) (*profileContext, error) {
 		printEventSelectionForSingle(eventType, eventReason, eventCounts)
 	}
 
+	if spanFilter != nil && cmd != "timeline" {
+		switch {
+		case opts.spanTag != "" && opts.spanMin != "":
+			fmt.Fprintf(os.Stderr, "Spans: tag %s, at least %s\n", opts.spanTag, opts.spanMin)
+		case opts.spanTag != "":
+			fmt.Fprintf(os.Stderr, "Spans: tag %s\n", opts.spanTag)
+		default:
+			fmt.Fprintf(os.Stderr, "Spans: at least %s\n", opts.spanMin)
+		}
+	}
+
 	// Time window echo (skipped for timeline).
 	if needTimed && cmd != "timeline" {
 		if fromNanos >= 0 && toNanos >= 0 {
@@ -318,11 +350,13 @@ func preprocessProfile(opts preprocessOpts) (*profileContext, error) {
 // ---------------------------------------------------------------------------
 
 type sharedFlags struct {
-	event  string
-	thread string
-	from   string
-	to     string
-	noIdle bool
+	event   string
+	thread  string
+	from    string
+	to      string
+	noIdle  bool
+	span    string
+	spanMin string
 }
 
 func (s *sharedFlags) register(cmd *cobra.Command) {
@@ -331,6 +365,8 @@ func (s *sharedFlags) register(cmd *cobra.Command) {
 	cmd.Flags().StringVar(&s.from, "from", "", "Start of time window (JFR only)")
 	cmd.Flags().StringVar(&s.to, "to", "", "End of time window (JFR only)")
 	cmd.Flags().BoolVar(&s.noIdle, "no-idle", false, "Remove idle leaf frames")
+	cmd.Flags().StringVar(&s.span, "span", "", "Keep samples inside spans whose tag matches this regex (JFR only)")
+	cmd.Flags().StringVar(&s.spanMin, "span-min", "", "Keep samples inside spans of at least this duration, e.g. 500ms (JFR only)")
 }
 
 func (s *sharedFlags) toOpts(path, command string) preprocessOpts {
@@ -340,6 +376,8 @@ func (s *sharedFlags) toOpts(path, command string) preprocessOpts {
 		fromStr:   s.from,
 		toStr:     s.to,
 		noIdle:    s.noIdle,
+		spanTag:   s.span,
+		spanMin:   s.spanMin,
 		path:      path,
 		command:   command,
 	}
@@ -389,6 +427,7 @@ Run 'ap-query <command> --help' for command-specific help.`,
 		newTraceCmd(),
 		newCallersCmd(),
 		newThreadsCmd(),
+		newSpansCmd(),
 		newFilterCmd(),
 		newCollapseCmd(),
 		newLinesCmd(),

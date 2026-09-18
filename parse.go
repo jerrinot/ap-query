@@ -202,14 +202,26 @@ type timedEvent struct {
 	frames      []string // resolved frame names (shared with cache)
 	lines       []uint32 // resolved line numbers (shared with cache)
 	thread      string   // resolved thread name
+	tid         uint64   // raw thread ref (OS tid), used to match spans recorded on the same thread
 	weight      int      // sample count (>1 for wall batch samples)
+}
+
+// spanEvent is an async-profiler profiler.Span: a time interval on one thread labeled with a tag.
+type spanEvent struct {
+	offsetNanos   int64  // start, nanoseconds since recording start (originNanos)
+	durationNanos int64  // length of the interval
+	tid           uint64 // raw thread ref (OS tid)
+	thread        string // resolved thread name
+	tag           string
 }
 
 type parseOpts struct {
 	collectTimestamps bool
-	fromNanos         int64 // -1 = no filter
-	toNanos           int64 // -1 = no filter
-	warnLargeCount    bool  // when true, warn if >10M events
+	fromNanos         int64       // -1 = no filter
+	toNanos           int64       // -1 = no filter
+	warnLargeCount    bool        // when true, warn if >10M events
+	collectSpans      bool        // collect profiler.Span events into parsedProfile.spans
+	spanFilter        *spanFilter // when set, keep only samples inside matching spans (implies collectTimestamps)
 }
 
 type parsedProfile struct {
@@ -219,6 +231,8 @@ type parsedProfile struct {
 	originNanos   int64                   // first chunk's StartNanos
 	spanNanos     int64                   // total recording span from chunk header scan
 	execEventName string                  // resolved name for ExecutionSample (e.g. "cpu", "branch-misses")
+	spans         []spanEvent             // profiler.Span events, nil unless collected
+	spanEventSeen bool                    // the recording contains profiler.Span metadata
 }
 
 // cachedStackTrace stores a resolved stacktrace in root->leaf order plus
@@ -517,10 +531,14 @@ func parseJFRData(path string, stackEvents map[string]struct{}, opts parseOpts) 
 	// (raw OS tids) and therefore resolved directly per event.
 	stackCache := make(map[types.StackTraceRef]*cachedStackTrace)
 
+	collectSpans := opts.collectSpans || opts.spanFilter != nil
+	collectTimestamps := opts.collectTimestamps || opts.spanFilter != nil
 	var timedByEvent map[string][]timedEvent
-	if opts.collectTimestamps {
+	if collectTimestamps {
 		timedByEvent = make(map[string][]timedEvent, len(wantEvents))
 	}
+	var spans []spanEvent
+	spanEventSeen := false
 
 	execEventName := "cpu"
 
@@ -551,6 +569,21 @@ func parseJFRData(path string, stackEvents map[string]struct{}, opts parseOpts) 
 			continue
 		}
 
+		if p.TypeMap.T_SPAN >= 0 && typ == p.TypeMap.T_SPAN {
+			spanEventSeen = true
+			if collectSpans {
+				hdr := p.ChunkHeader()
+				spans = append(spans, spanEvent{
+					offsetNanos:   ticksToNanos(p.Span.StartTime, hdr.StartTicks, hdr.StartNanos, uint64(originNanos), hdr.TicksPerSecond),
+					durationNanos: ticksDurationToNanos(p.Span.Duration, hdr.TicksPerSecond),
+					tid:           uint64(p.Span.EventThread),
+					thread:        resolveThread(p, p.Span.EventThread),
+					tag:           resolveString(p, p.Span.Tag),
+				})
+			}
+			continue
+		}
+
 		info, ok := classifyEvent(p, typ, execEventName)
 		if !ok {
 			continue
@@ -558,7 +591,7 @@ func parseJFRData(path string, stackEvents map[string]struct{}, opts parseOpts) 
 
 		counts[info.eventType] += info.weight
 
-		if opts.collectTimestamps {
+		if collectTimestamps {
 			if _, ok := wantEvents[info.eventType]; !ok {
 				continue
 			}
@@ -584,6 +617,7 @@ func parseJFRData(path string, stackEvents map[string]struct{}, opts parseOpts) 
 				frames:      cached.frames,
 				lines:       cached.lines,
 				thread:      thread,
+				tid:         uint64(info.thRef),
 				weight:      info.weight,
 			})
 		} else {
@@ -595,8 +629,17 @@ func parseJFRData(path string, stackEvents map[string]struct{}, opts parseOpts) 
 		}
 	}
 
+	if opts.spanFilter != nil {
+		// Spans are written when they end, i.e. after the samples they cover, hence the filter
+		// runs once the whole file is read.
+		index := newSpanIndex(spans, opts.spanFilter)
+		for eventType, events := range timedByEvent {
+			timedByEvent[eventType] = index.filterTimed(events)
+		}
+	}
+
 	stacksByEvent := make(map[string]*stackFile, len(aggByEvent))
-	if opts.collectTimestamps {
+	if collectTimestamps {
 		// Build stackFiles from timed events (already filtered by from/to).
 		for eventType := range wantEvents {
 			if events, ok := timedByEvent[eventType]; ok && len(events) > 0 {
@@ -610,7 +653,7 @@ func parseJFRData(path string, stackEvents map[string]struct{}, opts parseOpts) 
 			stacksByEvent[eventType] = buildStackFile(agg)
 		}
 	}
-	if opts.collectTimestamps && opts.warnLargeCount {
+	if collectTimestamps && opts.warnLargeCount {
 		total := 0
 		for _, events := range timedByEvent {
 			total += len(events)
@@ -627,7 +670,27 @@ func parseJFRData(path string, stackEvents map[string]struct{}, opts parseOpts) 
 		originNanos:   originNanos,
 		spanNanos:     spanNanos,
 		execEventName: execEventName,
+		spans:         spans,
+		spanEventSeen: spanEventSeen,
 	}, nil
+}
+
+func resolveString(p *parser.Parser, ref types.StringRef) string {
+	idx, ok := p.Strings.IDMap[ref]
+	if !ok {
+		return ""
+	}
+	return p.Strings.String[idx].String
+}
+
+// ticksDurationToNanos converts a tick count of the recording clock to nanoseconds.
+func ticksDurationToNanos(ticks, tps uint64) int64 {
+	if tps == 0 {
+		return 0
+	}
+	sec := ticks / tps
+	rem := ticks % tps
+	return int64(sec)*1_000_000_000 + int64(rem)*1_000_000_000/int64(tps)
 }
 
 // filterIdleEvents returns timed events whose leaf frame is not idle,
