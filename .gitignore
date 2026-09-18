@@ -1,4 +1,5 @@
 ap-query
+dist/
 .idea/
 testdata/gen/*.class
 testdata/gen/one/profiler/*.class
