@@ -18,4 +18,4 @@ require (
 	golang.org/x/text v0.39.0 // indirect
 )
 
-replace github.com/grafana/jfr-parser => github.com/jerrinot/pyroscope-jfr-parser v0.0.0-20260918081906-19032e2687ad
+replace github.com/grafana/jfr-parser => github.com/jerrinot/pyroscope-jfr-parser v0.19.1-0.20261226203334-5da8067d6a54

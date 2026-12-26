@@ -31,6 +31,13 @@ func newInfoCmd() *cobra.Command {
 				spanNanos:     pctx.spanNanos,
 				stacksByEvent: pctx.stacksByEvent,
 			})
+			if pctx.parsed != nil && len(pctx.parsed.userCounts) > 0 {
+				var names []string
+				for _, e := range sortEventCounts(pctx.parsed.userCounts) {
+					names = append(names, fmt.Sprintf("%s (%d)", displayUserText(e.name), e.samples))
+				}
+				fmt.Printf("\nUser events: %s\n", strings.Join(names, ", "))
+			}
 			return nil
 		},
 	}

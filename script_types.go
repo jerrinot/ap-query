@@ -3,6 +3,7 @@ package main
 import (
 	"fmt"
 	"math"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -15,6 +16,7 @@ import (
 // ---------------------------------------------------------------------------
 
 type starlarkProfile struct {
+	userThread  string // open(thread=...) also applies to records without a stack
 	sf          *stackFile
 	parsed      *parsedProfile
 	timedParsed *parsedProfile // lazy re-parse with timestamps
@@ -58,6 +60,7 @@ func cloneProfileScope(scope *profileScope) *profileScope {
 
 func (p *starlarkProfile) cloneChild(sf *stackFile, parsed *parsedProfile) *starlarkProfile {
 	child := newStarlarkProfile(sf, parsed, p.event, p.path)
+	child.userThread = p.userThread
 	child.timedParsed = p.timedParsed
 	child.scope = cloneProfileScope(p.scope)
 	return child
@@ -65,6 +68,7 @@ func (p *starlarkProfile) cloneChild(sf *stackFile, parsed *parsedProfile) *star
 
 func (p *starlarkProfile) cloneScopedChild(sf *stackFile, parsed *parsedProfile, events []timedEvent, originNanos, spanNanos int64) *starlarkProfile {
 	child := newStarlarkProfile(sf, parsed, p.event, p.path)
+	child.userThread = p.userThread
 	child.timedParsed = p.timedParsed
 	child.scope = &profileScope{
 		originNanos: originNanos,
@@ -165,6 +169,10 @@ func (p *starlarkProfile) Attr(name string) (starlark.Value, error) {
 		return starlark.NewBuiltin("filter", p.methodFilter), nil
 	case "group_by":
 		return starlark.NewBuiltin("group_by", p.methodGroupBy), nil
+	case "user_events":
+		return starlark.NewBuiltin("user_events", p.methodUserEvents), nil
+	case "during":
+		return starlark.NewBuiltin("during", p.methodDuring), nil
 	case "timeline":
 		return starlark.NewBuiltin("timeline", p.methodTimeline), nil
 	case "split":
@@ -184,7 +192,7 @@ func (p *starlarkProfile) Attr(name string) (starlark.Value, error) {
 }
 
 func (p *starlarkProfile) AttrNames() []string {
-	return []string{"stacks", "samples", "duration", "start", "end", "event", "events", "path", "hot", "threads", "filter", "group_by", "timeline", "split", "tree", "trace", "callers", "no_idle", "summary"}
+	return []string{"stacks", "samples", "duration", "start", "end", "event", "events", "path", "hot", "threads", "filter", "group_by", "timeline", "user_events", "during", "split", "tree", "trace", "callers", "no_idle", "summary"}
 }
 
 func (p *starlarkProfile) methodHot(_ *starlark.Thread, b *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
@@ -282,31 +290,27 @@ func (p *starlarkProfile) methodGroupBy(thread *starlark.Thread, b *starlark.Bui
 	return dict, nil
 }
 
-// computeBucketWidthSafe delegates to computeBucketWidth for Starlark scripts.
-// The caller (methodTimeline) applies its own bucket cap (100M), separate from
-// the CLI's 10K cap enforced in cmdTimeline.
-func computeBucketWidthSafe(bucketSpan int64, buckets int, resolution string) (int, int64, error) {
-	return computeBucketWidth(bucketSpan, buckets, resolution)
-}
-
-func (p *starlarkProfile) ensureTimedParsed() (*parsedProfile, error) {
-	if p.timedParsed != nil {
-		return p.timedParsed, nil
-	}
-	// Check if the original parse already has timed data.
-	if p.parsed != nil && p.parsed.timedEvents != nil {
+func (p *starlarkProfile) ensureTimedParsed(withUsers bool) (*parsedProfile, error) {
+	if p.timedParsed == nil && p.parsed != nil && p.parsed.timedEvents != nil {
 		p.timedParsed = p.parsed
-		return p.timedParsed, nil
 	}
-	// Re-parse with timestamps.
-	if detectFormat(p.path) != formatJFR {
-		return nil, nil // only JFR supports per-sample timestamps
+	if p.timedParsed == nil {
+		if detectFormat(p.path) != formatJFR {
+			return nil, nil
+		}
+		parsed, err := parseJFRData(p.path, allEventTypes(), parseOpts{collectTimestamps: true, collectUsers: withUsers, fromNanos: -1, toNanos: -1})
+		if err != nil {
+			return nil, fmt.Errorf("timeline: %w", err)
+		}
+		p.timedParsed = parsed
+	} else if withUsers && p.timedParsed.userCounts == nil {
+		// A window, split, or earlier timeline already loaded the samples.
+		users, err := parseJFRData(p.path, nil, parseOpts{collectUsers: true})
+		if err != nil {
+			return nil, fmt.Errorf("user events: %w", err)
+		}
+		p.timedParsed.userCounts, p.timedParsed.userEvents = users.userCounts, users.userEvents
 	}
-	parsed, err := parseJFRData(p.path, allEventTypes(), parseOpts{collectTimestamps: true, fromNanos: -1, toNanos: -1})
-	if err != nil {
-		return nil, fmt.Errorf("timeline: %v", err)
-	}
-	p.timedParsed = parsed
 	return p.timedParsed, nil
 }
 
@@ -385,7 +389,8 @@ func (p *starlarkProfile) methodTimeline(_ *starlark.Thread, b *starlark.Builtin
 		}
 	}
 
-	timed, err := p.ensureTimedParsed()
+	// With no stacks, emission points alone can still populate the timeline.
+	timed, err := p.ensureTimedParsed(p.sf.totalSamples == 0)
 	if err != nil {
 		return nil, err
 	}
@@ -394,7 +399,7 @@ func (p *starlarkProfile) methodTimeline(_ *starlark.Thread, b *starlark.Builtin
 	}
 
 	events := p.resolveTimedEvents(timed)
-	if len(events) == 0 {
+	if len(events) == 0 && !slices.ContainsFunc(timed.userEvents, p.includesUserEvent) {
 		return starlark.NewList(nil), nil
 	}
 
@@ -405,7 +410,7 @@ func (p *starlarkProfile) methodTimeline(_ *starlark.Thread, b *starlark.Builtin
 		toNanos = p.scope.originNanos + p.scope.spanNanos
 	}
 	bucketOrigin, bucketSpan := resolveBucketRange(fromNanos, toNanos, timed.spanNanos, events)
-	numBuckets, bucketWidth, err := computeBucketWidthSafe(bucketSpan, buckets, resolution)
+	numBuckets, bucketWidth, err := computeBucketWidth(bucketSpan, buckets, resolution)
 	if err != nil {
 		return nil, err
 	}
@@ -418,38 +423,21 @@ func (p *starlarkProfile) methodTimeline(_ *starlark.Thread, b *starlark.Builtin
 	bucketEvents := make([][]timedEvent, numBuckets)
 	for i := range events {
 		e := &events[i]
-		var idx int
-		if bucketSpan == 0 {
-			idx = 0
-		} else {
-			relative := e.offsetNanos - bucketOrigin
-			idx = int(relative * int64(numBuckets) / bucketSpan)
-		}
-		if idx < 0 {
-			idx = 0
-		}
-		if idx >= numBuckets {
-			idx = numBuckets - 1
-		}
+		idx := timelineBucket(e.offsetNanos, bucketOrigin, bucketWidth, numBuckets)
 		bucketEvents[idx] = append(bucketEvents[idx], *e)
 	}
 
 	elems := make([]starlark.Value, numBuckets)
 	for i := 0; i < numBuckets; i++ {
-		startNanos := bucketOrigin + int64(i)*bucketWidth
-		endNanos := startNanos + bucketWidth
 		var samples int
 		for _, e := range bucketEvents[i] {
 			samples += e.weight
 		}
 		elems[i] = &starlarkBucket{
-			startSec:   float64(startNanos) / 1e9,
-			endSec:     float64(endNanos) / 1e9,
-			startNanos: startNanos,
-			endNanos:   endNanos,
-			samples:    samples,
-			events:     bucketEvents[i],
-			parent:     p,
+			bucketRange: timelineBucketRange(bucketOrigin, bucketSpan, bucketWidth, i, numBuckets),
+			samples:     samples,
+			events:      bucketEvents[i],
+			parent:      p,
 		}
 	}
 	return starlark.NewList(elems), nil
@@ -461,7 +449,7 @@ func (p *starlarkProfile) methodSplit(_ *starlark.Thread, b *starlark.Builtin, a
 		return nil, err
 	}
 
-	timed, err := p.ensureTimedParsed()
+	timed, err := p.ensureTimedParsed(false)
 	if err != nil {
 		return nil, err
 	}
@@ -625,19 +613,16 @@ func (p *starlarkProfile) methodSummary(_ *starlark.Thread, b *starlark.Builtin,
 // ---------------------------------------------------------------------------
 
 type starlarkBucket struct {
-	startSec   float64
-	endSec     float64
-	startNanos int64
-	endNanos   int64
-	samples    int
-	events     []timedEvent
-	parent     *starlarkProfile // profile that created this bucket
-	stacks     *starlark.List   // cached
-	profile    *starlarkProfile // cached, lazy
+	bucketRange
+	samples int
+	events  []timedEvent
+	parent  *starlarkProfile // profile that created this bucket
+	stacks  *starlark.List   // cached
+	profile *starlarkProfile // cached, lazy
 }
 
 func (b *starlarkBucket) String() string {
-	return fmt.Sprintf("<Bucket %.1fs-%.1fs samples=%d>", b.startSec, b.endSec, b.samples)
+	return fmt.Sprintf("<Bucket %.1fs-%.1fs samples=%d>", float64(b.startNanos)/1e9, float64(b.endNanos)/1e9, b.samples)
 }
 func (b *starlarkBucket) Type() string          { return "Bucket" }
 func (b *starlarkBucket) Freeze()               {}
@@ -671,9 +656,9 @@ func (b *starlarkBucket) buildProfile() *starlarkProfile {
 func (b *starlarkBucket) Attr(name string) (starlark.Value, error) {
 	switch name {
 	case "start":
-		return starlark.Float(b.startSec), nil
+		return starlark.Float(float64(b.startNanos) / 1e9), nil
 	case "end":
-		return starlark.Float(b.endSec), nil
+		return starlark.Float(float64(b.endNanos) / 1e9), nil
 	case "samples":
 		return starlark.MakeInt(b.samples), nil
 	case "stacks":
@@ -683,10 +668,7 @@ func (b *starlarkBucket) Attr(name string) (starlark.Value, error) {
 	case "profile":
 		return b.buildProfile(), nil
 	case "label":
-		width := b.endNanos - b.startNanos
-		startStr := formatTimelineTimestamp(b.startNanos, width)
-		endStr := formatTimelineTimestamp(b.endNanos, width)
-		return starlark.String(startStr + "-" + endStr), nil
+		return starlark.String(b.label()), nil
 	}
 	return nil, starlark.NoSuchAttrError(fmt.Sprintf("Bucket has no .%s attribute", name))
 }

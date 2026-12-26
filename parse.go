@@ -216,6 +216,10 @@ type spanEvent struct {
 }
 
 type parseOpts struct {
+	during            *userFilter
+	countUsers        bool
+	collectUsers      bool     // retain payloads, otherwise userTypes only requests timestamps
+	userTypes         []string // limit retained records to these types when set
 	collectTimestamps bool
 	fromNanos         int64       // -1 = no filter
 	toNanos           int64       // -1 = no filter
@@ -225,6 +229,8 @@ type parseOpts struct {
 }
 
 type parsedProfile struct {
+	userCounts    map[string]int
+	userEvents    []userEvent
 	eventCounts   map[string]int
 	stacksByEvent map[string]*stackFile
 	timedEvents   map[string][]timedEvent // nil when not collecting
@@ -509,7 +515,8 @@ func parseJFRData(path string, stackEvents map[string]struct{}, opts parseOpts) 
 		fmt.Fprintf(os.Stderr, "warning: %v; timeline data may be unavailable\n", scanErr)
 	}
 
-	p := parser.NewParser(buf, parser.Options{})
+	users := newUserCollector(opts)
+	p := parser.NewParser(buf, parser.Options{SkipUserEvents: users.counts == nil})
 	counts := make(map[string]int)
 	// Copy stackEvents to avoid mutating the caller's map when ActiveSetting
 	// discovers dynamic event names (e.g. "branch-misses").
@@ -532,7 +539,7 @@ func parseJFRData(path string, stackEvents map[string]struct{}, opts parseOpts) 
 	stackCache := make(map[types.StackTraceRef]*cachedStackTrace)
 
 	collectSpans := opts.collectSpans || opts.spanFilter != nil
-	collectTimestamps := opts.collectTimestamps || opts.spanFilter != nil
+	collectTimestamps := opts.collectTimestamps || opts.spanFilter != nil || opts.during != nil
 	var timedByEvent map[string][]timedEvent
 	if collectTimestamps {
 		timedByEvent = make(map[string][]timedEvent, len(wantEvents))
@@ -549,6 +556,13 @@ func parseJFRData(path string, stackEvents map[string]struct{}, opts parseOpts) 
 		}
 		if err != nil {
 			return nil, fmt.Errorf("parse event: %w", err)
+		}
+
+		if typ == p.TypeMap.T_USER_EVENT {
+			if err := users.add(p, originNanos); err != nil {
+				return nil, err
+			}
+			continue
 		}
 
 		if typ == p.TypeMap.T_ACTIVE_SETTING {
@@ -629,10 +643,33 @@ func parseJFRData(path string, stackEvents map[string]struct{}, opts parseOpts) 
 		}
 	}
 
+	if opts.during != nil {
+		if err := checkUserType(users.counts, opts.during.name); err != nil {
+			return nil, err
+		}
+		index, err := users.during.index()
+		if err != nil {
+			return nil, err
+		}
+		for name, events := range timedByEvent {
+			timedByEvent[name] = index.filterTimed(events)
+		}
+	}
+
 	if opts.spanFilter != nil {
 		// Spans are written when they end, i.e. after the samples they cover, hence the filter
 		// runs once the whole file is read.
 		index := newSpanIndex(spans, opts.spanFilter)
+		if len(users.events) > 0 {
+			filtered := users.events[:0]
+			for _, e := range users.events {
+				if index.contains(e.tid, e.offsetNanos) {
+					filtered = append(filtered, e)
+				}
+			}
+			users.events = filtered
+		}
+
 		for eventType, events := range timedByEvent {
 			timedByEvent[eventType] = index.filterTimed(events)
 		}
@@ -665,6 +702,8 @@ func parseJFRData(path string, stackEvents map[string]struct{}, opts parseOpts) 
 
 	return &parsedProfile{
 		eventCounts:   counts,
+		userCounts:    users.counts,
+		userEvents:    users.events,
 		stacksByEvent: stacksByEvent,
 		timedEvents:   timedByEvent,
 		originNanos:   originNanos,

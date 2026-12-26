@@ -5,6 +5,7 @@ import (
 	"math"
 	"os"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -14,6 +15,7 @@ import (
 
 func newTimelineCmd() *cobra.Command {
 	var shared sharedFlags
+	var overlays []string
 	var buckets int
 	var resolution string
 	var compare string
@@ -57,13 +59,26 @@ func newTimelineCmd() *cobra.Command {
 				}
 			}
 
-			pctx, err := preprocessProfile(shared.toOpts(args[0], "timeline"))
+			opts := shared.toOpts(args[0], "timeline")
+			opts.overlays = overlays
+			pctx, err := preprocessProfile(opts)
 			if err != nil {
 				return err
 			}
+			for i, name := range overlays {
+				if name == "" {
+					return fmt.Errorf("--overlay requires a user event type")
+				}
+				if slices.Contains(overlays[:i], name) {
+					return fmt.Errorf("duplicate --overlay %q", name)
+				}
+				if err := checkUserType(pctx.parsed.userCounts, name); err != nil {
+					return err
+				}
+			}
 			if compareEnabled {
 				return cmdTimelineCompare(pctx.parsed, compareLeft, compareRight, buckets, resolution,
-					shared.noIdle, shared.thread, pctx.fromNanos, pctx.toNanos)
+					shared.noIdle, shared.thread, pctx.fromNanos, pctx.toNanos, overlays...)
 			}
 			var hideRe *regexp.Regexp
 			if hide != "" {
@@ -75,16 +90,17 @@ func newTimelineCmd() *cobra.Command {
 			}
 			return cmdTimeline(pctx.parsed, pctx.eventType, buckets, resolution, method,
 				!noTopMethod, shared.noIdle, hideRe, shared.thread,
-				pctx.fromNanos, pctx.toNanos, topN, pctFlag)
+				pctx.fromNanos, pctx.toNanos, topN, pctFlag, overlays...)
 		},
 	}
 	shared.register(cmd)
-	cmd.Flags().IntVar(&buckets, "buckets", 0, "Number of time buckets (default: auto ~20)")
-	cmd.Flags().StringVar(&resolution, "resolution", "", "Fixed bucket width (e.g. 1s, 500ms)")
+	cmd.Flags().StringArrayVar(&overlays, "overlay", nil, "Count TYPE at emission time, including buckets with no matching samples (repeatable)")
+	cmd.Flags().IntVar(&buckets, "buckets", 0, "Number of time buckets (at most one per nanosecond, default: auto ~20)")
+	cmd.Flags().StringVar(&resolution, "resolution", "", "Fixed width for bucket labels (e.g. 1s, 500ms). Counts stop at the window end")
 	cmd.Flags().StringVar(&compare, "compare", "", "Compare events as a ratio (cpu,wall or wall,cpu; incompatible with --event/--method/--pct/--hide/--top/--no-top-method)")
 	cmd.Flags().StringVarP(&method, "method", "m", "", "Only count samples containing METHOD")
 	cmd.Flags().BoolVar(&noTopMethod, "no-top-method", false, "Omit per-bucket hot method annotation")
-	cmd.Flags().IntVar(&topN, "top", 0, "Show only the N highest-sample buckets")
+	cmd.Flags().IntVar(&topN, "top", 0, "Show up to N buckets by sample count, then buckets with only overlay events")
 	cmd.Flags().BoolVar(&pctFlag, "pct", false, "Show method percentage per bucket")
 	cmd.Flags().StringVar(&hide, "hide", "", "Remove matching frames before analysis (regex)")
 	return cmd
@@ -143,7 +159,7 @@ func computeBucketWidth(bucketSpan int64, buckets int, resolution string) (numBu
 		return 0, 0, fmt.Errorf("--buckets and --resolution are mutually exclusive")
 	}
 
-	if bucketSpan == 0 {
+	if bucketSpan <= 0 {
 		return 1, 0, nil
 	} else if resolution != "" {
 		d, parseErr := time.ParseDuration(resolution)
@@ -154,10 +170,7 @@ func computeBucketWidth(bucketSpan int64, buckets int, resolution string) (numBu
 		if bucketWidth <= 0 {
 			return 0, 0, fmt.Errorf("resolution must be positive")
 		}
-		numBuckets = int(math.Ceil(float64(bucketSpan) / float64(bucketWidth)))
-		if numBuckets < 1 {
-			numBuckets = 1
-		}
+		numBuckets = int(1 + (bucketSpan-1)/bucketWidth)
 	} else if numBuckets <= 0 {
 		// Auto: ~20 buckets, clamped [5, 40].
 		numBuckets = int(float64(bucketSpan) / float64(time.Second) / 1.5)
@@ -168,19 +181,42 @@ func computeBucketWidth(bucketSpan int64, buckets int, resolution string) (numBu
 			numBuckets = 40
 		}
 	}
-	if bucketWidth == 0 && bucketSpan > 0 {
+	if bucketWidth == 0 {
+		// Each nonempty window can hold at most one bucket per nanosecond.
+		numBuckets = int(min(int64(numBuckets), bucketSpan))
 		bucketWidth = bucketSpan / int64(numBuckets)
-		if bucketWidth == 0 {
-			bucketWidth = 1
-		}
 	}
 	return numBuckets, bucketWidth, nil
+}
+
+type bucketRange struct {
+	startNanos, endNanos int64
+	width                int64
+}
+
+func timelineBucketRange(origin, span, width int64, i, count int) bucketRange {
+	start := origin + int64(i)*width
+	end := origin + span
+	if i+1 < count {
+		end = start + width
+	}
+	return bucketRange{start, end, width}
+}
+
+// A fixed-resolution label covers the full grid cell. The actual interval
+// stops at the window end, or includes leftover nanoseconds for --buckets.
+func (b bucketRange) label() string {
+	end := b.endNanos
+	if b.startNanos <= math.MaxInt64-b.width {
+		end = max(end, b.startNanos+b.width)
+	}
+	return formatTimelineTimestamp(b.startNanos, b.width) + "-" + formatTimelineTimestamp(end, b.width)
 }
 
 func cmdTimeline(parsed *parsedProfile, eventType string,
 	buckets int, resolution string, method string, topMethod bool,
 	noIdle bool, hide *regexp.Regexp, thread string, fromNanos, toNanos int64,
-	topN int, pct bool) error {
+	topN int, pct bool, overlays ...string) error {
 
 	events := parsed.timedEvents[eventType]
 	bucketOrigin, bucketSpan := resolveBucketRange(fromNanos, toNanos, parsed.spanNanos, events)
@@ -273,7 +309,7 @@ func cmdTimeline(parsed *parsedProfile, eventType string,
 		return fmt.Errorf("--pct requires --method")
 	}
 
-	if method != "" && matchedWeight == 0 {
+	if method != "" && matchedWeight == 0 && len(overlays) == 0 {
 		noMatchMessage(os.Stdout, stackFileFromEvents(preMethodEvents), method)
 		return nil
 	}
@@ -298,18 +334,9 @@ func cmdTimeline(parsed *parsedProfile, eventType string,
 	}
 
 	assignBucket := func(offsetNanos int64) int {
-		if bucketSpan == 0 {
-			return 0
-		}
-		idx := int((offsetNanos - bucketOrigin) * int64(numBuckets) / bucketSpan)
-		if idx < 0 {
-			idx = 0
-		}
-		if idx >= numBuckets {
-			idx = numBuckets - 1
-		}
-		return idx
+		return timelineBucket(offsetNanos, bucketOrigin, bucketWidth, numBuckets)
 	}
+	overlay := makeOverlays(parsed.userEvents, overlays, thread, fromNanos, toNanos, numBuckets, assignBucket)
 
 	for i := range events {
 		e := &events[i]
@@ -338,11 +365,11 @@ func cmdTimeline(parsed *parsedProfile, eventType string,
 		}
 		var nonEmpty []idxCount
 		for i, c := range bucketCounts {
-			if c > 0 {
+			if c > 0 || overlay.hasEvents(i) {
 				nonEmpty = append(nonEmpty, idxCount{i, c})
 			}
 		}
-		sort.Slice(nonEmpty, func(a, b int) bool {
+		sort.SliceStable(nonEmpty, func(a, b int) bool {
 			return nonEmpty[a].count > nonEmpty[b].count
 		})
 		n := topN
@@ -413,9 +440,9 @@ func cmdTimeline(parsed *parsedProfile, eventType string,
 		valueCol = "    Pct"
 	}
 	if topMethod {
-		fmt.Printf("%-17s %7s  %-40s  %s\n", "Time", valueCol, "", "Hot Method (self)")
+		fmt.Printf("%-17s %7s%s  %-40s  %s\n", "Time", valueCol, overlay.header(), "", "Hot Method (self)")
 	} else {
-		fmt.Printf("%-17s %7s\n", "Time", valueCol)
+		fmt.Printf("%-17s %7s%s\n", "Time", valueCol, overlay.header())
 	}
 
 	const barWidth = 40
@@ -432,12 +459,7 @@ func cmdTimeline(parsed *parsedProfile, eventType string,
 	}
 
 	for _, i := range iterBuckets {
-		start := bucketOrigin + int64(i)*bucketWidth
-		end := start + bucketWidth
-
-		startStr := formatTimelineTimestamp(start, bucketWidth)
-		endStr := formatTimelineTimestamp(end, bucketWidth)
-		timeLabel := startStr + "-" + endStr
+		timeLabel := timelineBucketRange(bucketOrigin, bucketSpan, bucketWidth, i, numBuckets).label()
 
 		count := bucketCounts[i]
 
@@ -499,16 +521,16 @@ func cmdTimeline(parsed *parsedProfile, eventType string,
 		}
 
 		if topMethod {
-			fmt.Printf("%-17s %s  %-40s%s%s\n", timeLabel, valueStr, bar, topMethodStr, peak)
+			fmt.Printf("%-17s %s%s  %-40s%s%s\n", timeLabel, valueStr, overlay.row(i), bar, topMethodStr, peak)
 		} else {
-			fmt.Printf("%-17s %s  %s%s\n", timeLabel, valueStr, bar, peak)
+			fmt.Printf("%-17s %s%s  %s%s\n", timeLabel, valueStr, overlay.row(i), bar, peak)
 		}
 	}
 	return nil
 }
 
 func cmdTimelineCompare(parsed *parsedProfile, leftEvent, rightEvent string,
-	buckets int, resolution string, noIdle bool, thread string, fromNanos, toNanos int64) error {
+	buckets int, resolution string, noIdle bool, thread string, fromNanos, toNanos int64, overlays ...string) error {
 
 	if parsed == nil {
 		return fmt.Errorf("timeline compare requires parsed profile data")
@@ -618,18 +640,9 @@ func cmdTimelineCompare(parsed *parsedProfile, leftEvent, rightEvent string,
 	leftCounts := make([]int, numBuckets)
 	rightCounts := make([]int, numBuckets)
 	assignBucket := func(offsetNanos int64) int {
-		if bucketSpan == 0 {
-			return 0
-		}
-		idx := int((offsetNanos - bucketOrigin) * int64(numBuckets) / bucketSpan)
-		if idx < 0 {
-			idx = 0
-		}
-		if idx >= numBuckets {
-			idx = numBuckets - 1
-		}
-		return idx
+		return timelineBucket(offsetNanos, bucketOrigin, bucketWidth, numBuckets)
 	}
+	overlay := makeOverlays(parsed.userEvents, overlays, thread, fromNanos, toNanos, numBuckets, assignBucket)
 
 	leftTotal := 0
 	for i := range leftEvents {
@@ -649,14 +662,10 @@ func cmdTimelineCompare(parsed *parsedProfile, leftEvent, rightEvent string,
 	widthStr := formatBucketWidth(bucketWidth)
 	fmt.Printf("Duration: %s  Buckets: %d (%s each)  Compare: cpu/wall  Total: cpu=%d wall=%d\n\n",
 		durationStr, numBuckets, widthStr, leftTotal, rightTotal)
-	fmt.Printf("%-17s %8s %8s %9s\n", "Time", "CPU", "WALL", "CPU/WALL")
+	fmt.Printf("%-17s %8s %8s %9s%s\n", "Time", "CPU", "WALL", "CPU/WALL", overlay.header())
 
 	for i := 0; i < numBuckets; i++ {
-		start := bucketOrigin + int64(i)*bucketWidth
-		end := start + bucketWidth
-		startStr := formatTimelineTimestamp(start, bucketWidth)
-		endStr := formatTimelineTimestamp(end, bucketWidth)
-		timeLabel := startStr + "-" + endStr
+		timeLabel := timelineBucketRange(bucketOrigin, bucketSpan, bucketWidth, i, numBuckets).label()
 
 		cpuCount := leftCounts[i]
 		wallCount := rightCounts[i]
@@ -669,7 +678,7 @@ func cmdTimelineCompare(parsed *parsedProfile, leftEvent, rightEvent string,
 			ratio = fmt.Sprintf("%.2f", float64(cpuCount)/float64(wallCount))
 		}
 
-		fmt.Printf("%-17s %8d %8d %9s\n", timeLabel, cpuCount, wallCount, ratio)
+		fmt.Printf("%-17s %8d %8d %9s%s\n", timeLabel, cpuCount, wallCount, ratio, overlay.row(i))
 	}
 	return nil
 }
@@ -746,4 +755,62 @@ func formatDuration(nanos int64) string {
 	minutes := int(totalSec) / 60
 	sec := totalSec - float64(minutes*60)
 	return fmt.Sprintf("%dm%.1fs", minutes, sec)
+}
+
+// Use the same boundaries as the displayed labels. In particular a partial
+// last bucket must not move preceding samples or user events to the right.
+func timelineBucket(offset, origin, width int64, n int) int {
+	if width <= 0 || offset <= origin {
+		return 0
+	}
+	return int(min((offset-origin)/width, int64(n-1)))
+}
+
+type overlayColumns []struct {
+	label  string
+	counts []int
+}
+
+func makeOverlays(events []userEvent, names []string, thread string, from, to int64, n int, bucket func(int64) int) overlayColumns {
+	if len(names) == 0 {
+		return nil
+	}
+	cols := make(overlayColumns, len(names))
+	byName := make(map[string][]int, len(names))
+	for i, name := range names {
+		cols[i].label = displayUserText(name)
+		cols[i].counts = make([]int, n)
+		byName[name] = cols[i].counts
+	}
+	for _, e := range events {
+		if counts := byName[e.name]; counts != nil && e.inScope(from, to, thread, nil) {
+			counts[bucket(e.offsetNanos)]++
+		}
+	}
+	return cols
+}
+
+func (cols overlayColumns) hasEvents(i int) bool {
+	for _, c := range cols {
+		if c.counts[i] > 0 {
+			return true
+		}
+	}
+	return false
+}
+
+func (cols overlayColumns) header() string {
+	var s strings.Builder
+	for _, c := range cols {
+		fmt.Fprintf(&s, "  %s", c.label)
+	}
+	return s.String()
+}
+
+func (cols overlayColumns) row(i int) string {
+	var s strings.Builder
+	for _, c := range cols {
+		fmt.Fprintf(&s, "  %*d", len(c.label), c.counts[i])
+	}
+	return s.String()
 }

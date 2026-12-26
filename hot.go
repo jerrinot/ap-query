@@ -137,6 +137,7 @@ func printHotTables(ranked []hotEntry, top, totalSamples int, showTopN bool) {
 func cmdHot(sf *stackFile, top int, fqn bool, assertBelow float64) error {
 	ranked := computeHot(sf, fqn)
 	if len(ranked) == 0 {
+		fmt.Println("no samples (empty profile or all filtered out)")
 		return nil
 	}
 

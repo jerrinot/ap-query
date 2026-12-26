@@ -57,6 +57,29 @@ explicitly to use `ap-query`.
 - other files: parsed as collapsed-stack text (`frames;... count`)
 - `-`: read collapsed text from stdin
 
+### Application events in JFR
+
+`events` and `info` list async-profiler user events separately from stack
+samples. Use a type from your recording in place of `demo.write`.
+
+```bash
+ap-query events profile.jfr
+ap-query user-events profile.jfr --type demo.write --group-by table
+ap-query user-events profile.jfr --type demo.write --list --sort dur_ns --top 5
+ap-query timeline profile.jfr --resolution 1s --overlay demo.write --overlay demo.split
+ap-query hot profile.jfr --during demo.write --where 'table=my trades' --during-min 100ms
+```
+
+`user-events` reads `key=value` fields and keeps the original payload for
+`--list`. Overlays count events when they fire. If your application emits a
+`dur_ns` field at completion, `--during` estimates the operation's interval
+and selects samples on the same thread. See `ap-query script --help` for
+`Profile.user_events()` and `Profile.during()`.
+
+The fixtures in `testdata/user-events*.jfr` include a recording with no
+stack samples. Regenerate just these fixtures with JDK 22+ and async-profiler
+4.5+ using `./testdata/gen/generate.sh /path/to/libasyncProfiler.so user-events`.
+
 ### `init` Options
 
 | Flag | Description |

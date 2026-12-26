@@ -50,7 +50,7 @@ Types:
     .start         float — seconds from recording start (0 for root profiles)
     .end           float — seconds from recording start (= duration for root profiles)
     .event         string — selected event type
-    .events        list[string] — all event types in the file
+    .events        list[string] — sample types in the file
     .path          string
     .hot(n=all, fqn=False, sort="self") → list[Method]    Top methods. sort="total" ranks by total time.
     .threads(n?)                       → list[Thread]     Thread sample distribution.
@@ -58,7 +58,18 @@ Types:
     .group_by(fn(Stack)→string|None)   → dict[str,Profile] Partition by key; None excludes.
     .timeline(resolution?, buckets?)   → list[Bucket]     Time buckets. JFR only.
         resolution: duration string ("1s") or keyword-only numeric seconds (resolution=30).
+        A window holds at most one bucket per nanosecond.
+        If only user events match, buckets have zero samples. Read the records
+        with bucket.profile.user_events(). An empty window returns [].
         First call re-parses JFR with timestamps (expensive on large files).
+    .user_events(type="") → list[UserEvent]  JFR only, in emission order. Omit type for all.
+        Respects open(thread=...), the profile time window, split() and bucket boundaries.
+        Stack predicates do not apply to these records. First use may load timed JFR data.
+    .during(type, min_duration="", max_duration="", where={}) → Profile  JFR only.
+        Keep samples on the emitting thread in [emission - dur_ns, emission).
+        Use for events that report elapsed nanoseconds at completion. Overlaps count once.
+        Bounds are inclusive durations such as "1ms". where matches exact string fields.
+        Combines with existing stack and time filters, even if emission is after the window.
     .split(times list[float|string])   → list[Profile]    Split at time boundaries. JFR only.
         times: floats (seconds) or duration strings ("5s", "1m30s"), or mixed.
         Times are relative to the profile's scope, not recording start.
@@ -70,6 +81,15 @@ Types:
     .callers(method, depth=4, min_pct=1.0)   → string  Callers tree toward root.
     .no_idle()                             → Profile  Remove idle leaf frames (same as CLI --no-idle).
     .summary()                             → string  One-line summary: "event: N samples, Xs, M stacks".
+
+  UserEvent
+    .type          string — application event name
+    .offset        float — emission time in seconds from recording start
+    .thread        string — emitting thread name
+    .tid           int — recording thread ID
+    .data          string — original payload bytes
+    .fields        dict[string,string] — key=value fields, including double-quoted values
+    .duration_ns   int or None — nonnegative dur_ns, if present and valid
 
   Stack — frames[0] is root, frames[-1] is leaf
     .frames        list[Frame]
@@ -102,7 +122,9 @@ Types:
   Bucket — returned by timeline()
     .start         float — seconds    .end    float — seconds
     .samples       int                .stacks list[Stack]
-    .label         string — formatted time range (e.g. "4m20.0s-4m30.0s")
+    .label         string — grid interval (e.g. "4m20.0s-4m30.0s")
+                   With fixed resolution, the last label shows the full interval.
+                   Use .end or .profile.end for the exact end of a partial bucket.
     .hot(n=5, sort="self") → list[Method]
     .profile → Profile    Full Profile wrapping bucket data.
 
@@ -138,6 +160,16 @@ Examples:
   p = open("cpu.pb.gz")
   for m in p.hot(10):
       print(rjust(round(m.self_pct, 1), 6) + "%  " + m.name)
+
+  # Compare stacks during fast and slow writes
+  p = open("profile.jfr")
+  for e in p.user_events("demo.write"):
+      print(e.offset, e.fields.get("table"), e.duration_ns)
+  fast = p.during("demo.write", max_duration="50ms")
+  slow = p.during("demo.write", min_duration="100ms")
+  print("fast samples", fast.samples, "slow samples", slow.samples)
+  for m in diff(fast, slow).regressions:
+      print(m.name, m.delta)
 
   # Filter + emit pipeline:  ap-query script -c '...' | ap-query hot -
   p = open("profile.jfr")

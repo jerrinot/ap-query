@@ -247,11 +247,24 @@ func builtinOpen(_ *starlark.Thread, b *starlark.Builtin, args starlark.Tuple, k
 			return nil, fmt.Errorf("open: %v", err)
 		}
 
+		// A short recording can contain user events without a single stack
+		// sample. Keep explicit sample selection strict in this case.
+		if !eventExplicit && len(parsed.eventCounts) == 0 {
+			opts.collectUsers = true
+			opts.collectTimestamps = true
+			parsed, err = parseJFRData(path, nil, opts)
+			if err != nil {
+				return nil, fmt.Errorf("open: %w", err)
+			}
+		}
 		event, _ = resolveEventType(event, eventExplicit, parsed.eventCounts)
-		if err := validateOpenEvent(parsed.eventCounts, event, path); err != nil {
-			return nil, err
+		if eventExplicit || len(parsed.eventCounts) > 0 || len(parsed.userCounts) == 0 {
+			if err := validateOpenEvent(parsed.eventCounts, event, path); err != nil {
+				return nil, err
+			}
 		}
 		profile := openProfileResult(parsed, event, thread, path)
+		profile.userThread = thread
 		if start != "" || end != "" {
 			scopeStart := int64(0)
 			if opts.fromNanos >= 0 {

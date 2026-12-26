@@ -3,7 +3,8 @@
 # Generate JFR test fixtures using async-profiler.
 # Prerequisites: java (17+), async-profiler with libasyncProfiler.so
 #
-# Usage: ./generate.sh [/path/to/libasyncProfiler.so]
+# Usage: ./generate.sh [/path/to/libasyncProfiler.so] [user-events]
+# The user-events fixture requires JDK 22+ and async-profiler 4.5+ (Span API).
 #
 set -euo pipefail
 
@@ -68,6 +69,23 @@ profile() {
     echo "  → $basename: ${size} bytes"
 }
 
+if [[ "${2:-}" == user-events ]] || javac -version 2>&1 | grep -Eq '^javac (2[2-9]|[3-9][0-9])'; then
+    javac -cp "$SCRIPT_DIR" -d "$SCRIPT_DIR" "$SCRIPT_DIR/UserEventWorkload.java"
+    # Keep JVM properties, host details and library paths out of fixtures.
+    outfile="$TESTDATA_DIR/user-events.jfr"
+    java --enable-native-access=ALL-UNNAMED \
+        -agentpath:"$AP_LIB"="start,cpu,wall,interval=2ms,jfropts=31,file=$outfile" \
+        -cp "$SCRIPT_DIR" UserEventWorkload "$AP_LIB"
+    # Record the same events with a CPU interval longer than the workload.
+    java --enable-native-access=ALL-UNNAMED \
+        -agentpath:"$AP_LIB"="start,event=cpu,interval=60s,jfropts=31,file=$TESTDATA_DIR/user-events-only.jfr" \
+        -cp "$SCRIPT_DIR" UserEventWorkload "$AP_LIB" second
+    if [[ "${2:-}" == user-events ]]; then
+        jfr print --events profiler.UserEvent,profiler.Span "$outfile"
+        exit 0
+    fi
+fi
+
 # Generate single-event JFR files
 profile "$TESTDATA_DIR/cpu.jfr"   "start,event=cpu,file=$TESTDATA_DIR/cpu.jfr"
 profile "$TESTDATA_DIR/wall.jfr"  "start,event=wall,file=$TESTDATA_DIR/wall.jfr"
@@ -111,7 +129,7 @@ AP_QUERY="${AP_QUERY:-go run $SCRIPT_DIR/../..}"
 for f in "$TESTDATA_DIR"/cpu.jfr* "$TESTDATA_DIR"/wall.jfr* "$TESTDATA_DIR"/alloc.jfr* \
          "$TESTDATA_DIR"/lock.jfr* "$TESTDATA_DIR"/branch-misses.jfr* \
          "$TESTDATA_DIR"/branch-misses-all.jfr* "$TESTDATA_DIR"/multi.jfr* \
-         "$TESTDATA_DIR"/multichunk.jfr* "$TESTDATA_DIR"/spans.jfr* "$TESTDATA_DIR"/spans-multichunk.jfr*; do
+         "$TESTDATA_DIR"/user-events*.jfr* "$TESTDATA_DIR"/multichunk.jfr* "$TESTDATA_DIR"/spans.jfr* "$TESTDATA_DIR"/spans-multichunk.jfr*; do
     if [[ -f "$f" ]]; then
         echo "  $(basename "$f"):"
         $AP_QUERY events "$f" 2>&1 | sed 's/^/    /'

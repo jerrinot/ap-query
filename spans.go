@@ -26,11 +26,15 @@ the work in this recording".
 --list: the longest spans, one row each, with UTC start time and offset. Use it to find the
 slowest commit or request, then drill down with --span TAG on hot/tree/callers/timeline.
 
---span/--span-min restrict which spans are shown; --from/--to restrict the samples counted.`,
+--span/--span-min restrict which spans are shown. --from/--to restrict the samples counted.
+--during, --during-min and --where filter summary samples and cannot be used with --list.`,
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if detectFormat(args[0]) != formatJFR {
 				return fmt.Errorf("spans requires a JFR file (spans are async-profiler JFR events)")
+			}
+			if list && (shared.during != "" || shared.duringMin != "" || len(shared.where) > 0) {
+				return fmt.Errorf("--list cannot use --during, --during-min or --where because it lists spans without counting samples")
 			}
 			opts := shared.toOpts(args[0], "spans")
 			// The command shows spans and counts samples inside them itself; the sample filter

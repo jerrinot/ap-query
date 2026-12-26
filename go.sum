@@ -7,8 +7,8 @@ github.com/google/pprof v0.0.0-20260507013755-92041b743c96 h1:YDDnaZ9afWajDboPMt
 github.com/google/pprof v0.0.0-20260507013755-92041b743c96/go.mod h1:MxpfABSjhmINe3F1It9d+8exIHFvUqtLIRCdOGNXqiI=
 github.com/inconshreveable/mousetrap v1.1.0 h1:wN+x4NVGpMsO7ErUn/mUI3vEoE6Jt13X2s0bqwp9tc8=
 github.com/inconshreveable/mousetrap v1.1.0/go.mod h1:vpF70FUmC8bwa3OWnCshd2FqLfsEA9PFc4w1p2J65bw=
-github.com/jerrinot/pyroscope-jfr-parser v0.0.0-20260918081906-19032e2687ad h1:CQAl5cOeRf9ZeQtEIiSSdY7aXp1WqopRgupkhTmnj/E=
-github.com/jerrinot/pyroscope-jfr-parser v0.0.0-20260918081906-19032e2687ad/go.mod h1:A2KH/ezc9ufSMk3+639UwB2nOwU17X4jWJLqfm7Ph+A=
+github.com/jerrinot/pyroscope-jfr-parser v0.19.1-0.20261226203334-5da8067d6a54 h1:FUDdU5UJLqAilC+2k7DozzgulWM5V0nn18stBfkppfs=
+github.com/jerrinot/pyroscope-jfr-parser v0.19.1-0.20261226203334-5da8067d6a54/go.mod h1:A2KH/ezc9ufSMk3+639UwB2nOwU17X4jWJLqfm7Ph+A=
 github.com/pmezard/go-difflib v1.0.1-0.20181226105442-5d4384ee4fb2 h1:Jamvg5psRIccs7FGNTlIRMkT8wgtp5eCXdBlqhYGL6U=
 github.com/pmezard/go-difflib v1.0.1-0.20181226105442-5d4384ee4fb2/go.mod h1:iKH77koFhYxTK1pcRnkKkqfTogsbg7gZNVY4sRDYZ/4=
 github.com/russross/blackfriday/v2 v2.1.0/go.mod h1:+Rmxgy9KzJVeS9/2gXHxylqXiyQDYRxCVz55jmeOWTM=

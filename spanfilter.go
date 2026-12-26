@@ -62,21 +62,31 @@ type spanIntervals struct {
 	depth  []int   // number of open spans in [bounds[i], bounds[i+1])
 }
 
+type intervalDeltas map[uint64]map[int64]int
+
+func (deltas intervalDeltas) add(tid uint64, start, end int64) {
+	d := deltas[tid]
+	if d == nil {
+		d = make(map[int64]int)
+		deltas[tid] = d
+	}
+	d[start]++
+	d[end]--
+}
+
 func newSpanIndex(spans []spanEvent, f *spanFilter) *spanIndex {
-	deltas := make(map[uint64]map[int64]int)
+	deltas := make(intervalDeltas)
 	for i := range spans {
 		s := &spans[i]
 		if !f.matches(s) {
 			continue
 		}
-		d := deltas[s.tid]
-		if d == nil {
-			d = make(map[int64]int)
-			deltas[s.tid] = d
-		}
-		d[s.offsetNanos]++
-		d[s.offsetNanos+s.durationNanos]--
+		deltas.add(s.tid, s.offsetNanos, s.offsetNanos+s.durationNanos)
 	}
+	return deltas.index()
+}
+
+func (deltas intervalDeltas) index() *spanIndex {
 	idx := &spanIndex{byTid: make(map[uint64]*spanIntervals, len(deltas))}
 	for tid, d := range deltas {
 		bounds := make([]int64, 0, len(d))

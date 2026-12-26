@@ -51,6 +51,10 @@ type profileContext struct {
 }
 
 type preprocessOpts struct {
+	during       string
+	duringMin    string
+	where        []string
+	overlays     []string
 	eventFlag    string
 	thread       string
 	fromStr      string
@@ -95,6 +99,16 @@ func preprocessProfile(opts preprocessOpts) (*profileContext, error) {
 		}
 		needTimed = true
 	}
+	during, err := parseDuring(opts.during, opts.duringMin, opts.where)
+	if err != nil {
+		return nil, err
+	}
+	if during != nil {
+		if detectFormat(opts.path) != formatJFR {
+			return nil, fmt.Errorf("--during requires a JFR file")
+		}
+		needTimed = true
+	}
 	if opts.collectSpans {
 		// the spans command counts samples inside spans, which needs per-sample timestamps
 		needTimed = true
@@ -132,7 +146,14 @@ func preprocessProfile(opts preprocessOpts) (*profileContext, error) {
 		if eventExplicit {
 			eventsToParse = singleEventType(eventType)
 		}
-		po := parseOpts{warnLargeCount: true, spanFilter: spanFilter, collectSpans: opts.collectSpans}
+		po := parseOpts{
+			warnLargeCount: true,
+			spanFilter:     spanFilter,
+			collectSpans:   opts.collectSpans,
+			during:         during,
+			countUsers:     cmd == "info",
+			userTypes:      opts.overlays,
+		}
 		if needTimed {
 			po.collectTimestamps = true
 			po.fromNanos = fromNanos
@@ -353,29 +374,46 @@ func preprocessProfile(opts preprocessOpts) (*profileContext, error) {
 // Shared flag helpers
 // ---------------------------------------------------------------------------
 
-type sharedFlags struct {
-	event   string
+type scopeFlags struct {
 	thread  string
 	from    string
 	to      string
-	noIdle  bool
 	span    string
 	spanMin string
 }
 
+type sharedFlags struct {
+	scopeFlags
+	during    string
+	duringMin string
+	where     []string
+	event     string
+	noIdle    bool
+}
+
 func (s *sharedFlags) register(cmd *cobra.Command) {
 	cmd.Flags().StringVarP(&s.event, "event", "e", "", "Event type: cpu, wall, alloc, lock, or hardware counter name (default: cpu)")
+	cmd.Flags().BoolVar(&s.noIdle, "no-idle", false, "Remove idle leaf frames")
+	cmd.Flags().StringVar(&s.during, "during", "", "Keep samples on the emitting thread during TYPE (uses dur_ns, JFR only)")
+	cmd.Flags().StringVar(&s.duringMin, "during-min", "", "Minimum duration for --during, e.g. 10ms")
+	cmd.Flags().StringArrayVar(&s.where, "where", nil, "Require a key=value field on --during events (repeatable)")
+	s.scopeFlags.register(cmd)
+}
+
+func (s *scopeFlags) register(cmd *cobra.Command) {
 	cmd.Flags().StringVarP(&s.thread, "thread", "t", "", "Filter to threads matching substring")
 	cmd.Flags().StringVar(&s.from, "from", "", "Start of time window (JFR only)")
 	cmd.Flags().StringVar(&s.to, "to", "", "End of time window (JFR only)")
-	cmd.Flags().BoolVar(&s.noIdle, "no-idle", false, "Remove idle leaf frames")
-	cmd.Flags().StringVar(&s.span, "span", "", "Keep samples inside spans whose tag matches this regex (JFR only)")
-	cmd.Flags().StringVar(&s.spanMin, "span-min", "", "Keep samples inside spans of at least this duration, e.g. 500ms (JFR only)")
+	cmd.Flags().StringVar(&s.span, "span", "", "Match spans by whole-tag regular expression (JFR only)")
+	cmd.Flags().StringVar(&s.spanMin, "span-min", "", "Match spans of at least this duration, e.g. 500ms (JFR only)")
 }
 
 func (s *sharedFlags) toOpts(path, command string) preprocessOpts {
 	return preprocessOpts{
 		eventFlag: s.event,
+		during:    s.during,
+		duringMin: s.duringMin,
+		where:     s.where,
 		thread:    s.thread,
 		fromStr:   s.from,
 		toStr:     s.to,
@@ -406,6 +444,8 @@ Input auto-detection:
 
 Examples:
   ap-query info profile.jfr
+  ap-query user-events profile.jfr
+  ap-query hot profile.jfr --during demo.write --during-min 100ms
   ap-query hot profile.jfr --event cpu --top 20
   ap-query hot cpu.pb.gz
   ap-query timeline profile.jfr
@@ -439,6 +479,7 @@ Run 'ap-query <command> --help' for command-specific help.`,
 		newInfoCmd(),
 		newDiffCmd(),
 		newEventsCmd(),
+		newUserEventsCmd(),
 		newScriptCmd(),
 		newInitCmd(),
 		newUpdateCmd(),

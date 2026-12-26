@@ -85,12 +85,14 @@ For same-file time-window diff, use `diff <file> --from/--to ... --vs-from/--vs-
 
 ## Timeline flags
 
-- `--buckets N` — number of time buckets (default: auto ~20).
-- `--resolution DURATION` — fixed bucket width (e.g. `1s`, `500ms`). Overrides `--buckets`.
+- `--buckets N` requests up to N time buckets, limited to one per nanosecond.
+- `--resolution DURATION` sets a fixed bucket width (e.g. `1s`, `500ms`). Use it without `--buckets`.
+  Labels show full intervals even when the time window ends partway through the last bucket.
 - `--compare cpu,wall` (or `wall,cpu`) — show per-bucket CPU and WALL counts plus CPU/WALL ratio. Incompatible with `--event`, `--method`, `--pct`, `--hide`, `--top`, and `--no-top-method`.
 - `-m METHOD` / `--method METHOD` — only count samples where the stack contains METHOD.
 - `--no-top-method` — omit per-bucket hot method (by self time) annotation (shown by default).
-- `--top N` — show only the N highest-sample buckets (in time order).
+- `--top N` selects up to N buckets by sample count and prints them in time order.
+  Buckets containing only overlay events can fill remaining slots. Earlier buckets win ties.
 - `--pct` — show method's percentage of each bucket's total (requires `--method`).
 - Time labels automatically increase precision for sub-second buckets (for example, `4m44.000s-4m44.001s` at `--resolution 1ms`).
 
@@ -116,6 +118,8 @@ samples to the work they belong to, across every thread that worked on it.
   work in this recording". `--from`/`--to`, `-t THREAD` and `--no-idle` scope the samples counted.
 - `{{AP_QUERY_PATH}} spans profile.jfr --list --span 'trades~9:.*' --top 10` — the longest
   spans, with UTC start time and offset. Finds the slowest commit/request.
+  Use `--during`, `--during-min` and `--where` with the summary to filter sample counts.
+  `spans --list` rejects these sample filters.
 - `--span REGEX` on `hot`, `tree`, `callers`, `threads`, `timeline`, ... keeps only samples that
   fall inside a matching span on the same thread. The regex must match the whole tag, so
   `--span 'trades~9'` is exact and `--span 'trades~9.*'` also matches its commits.
@@ -125,6 +129,42 @@ samples to the work they belong to, across every thread that worked on it.
   count once. Tags are free text set by the application; use `spans` to discover them.
 - Wall-clock recordings include idle threads, so shares in `spans` are small; compare rows
   against each other, or use `--event cpu`.
+
+## User events (JFR only)
+
+`events` and `info` show recording-wide counts for `profiler.UserEvent` types separately from
+sample counts. Use the actual type and field names in your recording. Keep `--event` for sample
+types such as CPU and wall.
+
+- `{{AP_QUERY_PATH}} user-events profile.jfr` groups by type. COUNT includes every record.
+  TOTAL, AVG and MAX use records with a nonnegative integer `dur_ns` field, including zero.
+  Overlapping durations add up. A dash means no valid durations.
+- `{{AP_QUERY_PATH}} user-events profile.jfr --type demo.write --list --sort dur_ns --top 5`
+  lists the five longest writes. Without `--sort`, records appear in time order. Sorting by field
+  compares decimal values exactly, including large integers and scientific notation.
+  Numbers come first, then text, both descending, then missing values. Both views default
+  to 20 rows. Use `--top 0` for all.
+- `{{AP_QUERY_PATH}} user-events profile.jfr --type demo.write --group-by table` summarizes
+  by payload field. An absent key shows as `<missing>`, an empty value as `""`, and the
+  literal string as `"<missing>"`. The output quotes and escapes ambiguous labels.
+  Use `--where 'table=my trades'` for exact field values. Repeat with different keys to require all of them. The parser reads
+  space-separated `key=value` fields and unescapes double-quoted values. `--list` also works
+  with unstructured data.
+- `{{AP_QUERY_PATH}} timeline profile.jfr --resolution 1s --overlay demo.write --overlay demo.split`
+  adds a column per type, also with `--compare cpu,wall`. Overlays and `user-events` count
+  emission points within `--from` (inclusive), `--to` (exclusive), `--thread`, `--span` and
+  `--span-min`. Stack filters such as `--method` affect only the samples. Overlays remain
+  visible even when the method matches no stacks.
+- `{{AP_QUERY_PATH}} hot profile.jfr --during demo.write --where 'table=my trades' --during-min 100ms`
+  keeps samples from the emitting thread during matching writes. Use the same flags on `tree`,
+  `trace`, `callers` (with `-m METHOD`), `lines`, `threads`, `filter`, `collapse`, `info` and
+  `timeline`. Combine with `--span` to require both intervals. `--during` scopes samples.
+  Overlay counts still describe emission points.
+
+Use `--during` only if the application records elapsed nanoseconds as `dur_ns` at completion.
+The estimated interval is [emission minus duration, emission). Overlaps count each sample once.
+Work on other threads needs separate instrumentation. A short operation can contain zero samples.
+For point events without durations, use an overlay, then zoom into the window with `--from/--to`.
 
 ## Output options
 
@@ -155,15 +195,30 @@ Run `{{AP_QUERY_PATH}} script --help` for the full scripting API reference (type
 
 Key scripting APIs: `Profile.hot(sort="total")` ranks by total time instead of self time;
 `Profile.no_idle()` filters idle leaf frames (scripting equivalent of `--no-idle`);
-`Bucket.label` returns the formatted time range string for timeline buckets;
+`Bucket.label` shows the grid interval. Use `Bucket.end` for the exact end of a partial bucket.
 `Stack.thread_has(pattern)` substring-matches on thread name; `round(x, decimals=0)` rounds floats;
 `ljust(value, width)`/`rjust(value, width)` justify strings (like Python's str.ljust/rjust);
 `Profile.summary()` returns a one-line summary string;
 `Profile.start`/`.end` return scope boundaries in seconds (0/duration for unscoped root profiles; `open(start=..., end=...)`, `split()`, and `bucket.profile` are scoped);
-`Profile.timeline()` respects profile scope (including `open(start/end)` windows) for both bucket counts and labels;
+`Profile.timeline()` limits counts and bucket profiles to the current time window.
+If only user events match, use `bucket.profile.user_events()` to inspect them in zero-sample buckets.
 `open(path, start=..., end=...)` requires `end >= start`;
 `Profile.split()` accepts duration strings (`"5s"`, `"1m30s"`) alongside float seconds;
 `diff(a, b, min_delta=0.5, top=0, fqn=False)` compares two Profiles — `top` limits entries per category, `fqn` uses fully-qualified names (changes aggregation granularity).
+
+For application-specific analysis, `p.user_events("demo.write")` returns records in time order
+with `.offset` in seconds, `.thread`, `.tid`, `.type`, `.data`, `.fields` (string values) and
+`.duration_ns` (integer or None). To compare two tables, select writes by their exact field values.
+Check that both groups have samples before interpreting the difference.
+
+```python
+p = open("profile.jfr")
+cafe = p.during("demo.write", where={"table": "café"})
+trades = p.during("demo.write", where={"table": "my trades"})
+print("café samples", cafe.samples, "my trades samples", trades.samples)
+for m in diff(cafe, trades).regressions:
+    print(m.name, m.delta)
+```
 
 Windowing patterns (compare time windows within a single recording):
 - `timeline()` → `bucket.profile` → `diff()`: regular-interval comparison.

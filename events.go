@@ -2,7 +2,6 @@ package main
 
 import (
 	"fmt"
-	"sort"
 
 	"github.com/spf13/cobra"
 )
@@ -35,7 +34,11 @@ func cmdEvents(path string) error {
 		}
 		parsed = res.parsed
 	} else {
-		parsed, err = parseStructuredProfile(path, nil)
+		if detectFormat(path) == formatJFR {
+			parsed, err = parseJFRData(path, nil, parseOpts{countUsers: true})
+		} else {
+			parsed, err = parseStructuredProfile(path, nil)
+		}
 		if err != nil {
 			return err
 		}
@@ -43,28 +46,25 @@ func cmdEvents(path string) error {
 	if parsed == nil {
 		return fmt.Errorf("events command requires a JFR or pprof file")
 	}
-	counts := parsed.eventCounts
-	if len(counts) == 0 {
+	if len(parsed.eventCounts) > 0 {
+		fmt.Printf("%-10s %9s\n", "EVENT", "SAMPLES")
+		total := 0
+		for _, e := range sortEventCounts(parsed.eventCounts) {
+			fmt.Printf("%-10s %9d\n", e.name, e.samples)
+			total += e.samples
+		}
+		fmt.Printf("%-10s %9d\n", "total", total)
+		if len(parsed.userCounts) > 0 {
+			fmt.Println()
+		}
+	} else if len(parsed.userCounts) == 0 {
 		fmt.Println("no supported events found")
-		return nil
 	}
-
-	type entry struct {
-		name    string
-		samples int
+	if len(parsed.userCounts) > 0 {
+		fmt.Printf("%-24s %9s\n", "USER EVENT", "COUNT")
+		for _, e := range sortEventCounts(parsed.userCounts) {
+			fmt.Printf("%-24s %9d\n", displayUserText(e.name), e.samples)
+		}
 	}
-	var ranked []entry
-	var total int
-	for name, cnt := range counts {
-		ranked = append(ranked, entry{name, cnt})
-		total += cnt
-	}
-	sort.Slice(ranked, func(i, j int) bool { return ranked[i].samples > ranked[j].samples })
-
-	fmt.Printf("%-10s %9s\n", "EVENT", "SAMPLES")
-	for _, e := range ranked {
-		fmt.Printf("%-10s %9d\n", e.name, e.samples)
-	}
-	fmt.Printf("%-10s %9d\n", "total", total)
 	return nil
 }
