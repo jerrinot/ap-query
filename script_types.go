@@ -239,7 +239,7 @@ func (p *starlarkProfile) methodHot(_ *starlark.Thread, b *starlark.Builtin, arg
 	var n int
 	var fqn bool
 	var sortBy string
-	if err := starlark.UnpackArgs(b.Name(), args, kwargs, "n?", &n, "fqn?", &fqn, "sort?", &sortBy); err != nil {
+	if err := starlark.UnpackArgs(b.Name(), args, kwargs, "n?", (*countValue)(&n), "fqn?", &fqn, "sort?", &sortBy); err != nil {
 		return nil, err
 	}
 	return hotMethodList(p.stacks(), n, fqn, sortBy)
@@ -247,7 +247,7 @@ func (p *starlarkProfile) methodHot(_ *starlark.Thread, b *starlark.Builtin, arg
 
 func (p *starlarkProfile) methodThreads(_ *starlark.Thread, b *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
 	var n int
-	if err := starlark.UnpackArgs(b.Name(), args, kwargs, "n?", &n); err != nil {
+	if err := starlark.UnpackArgs(b.Name(), args, kwargs, "n?", (*countValue)(&n)); err != nil {
 		return nil, err
 	}
 	sf := p.stacks()
@@ -430,7 +430,7 @@ func matchTimedToStacks(all []timedEvent, sf *stackFile) []timedEvent {
 func (p *starlarkProfile) methodTimeline(thread *starlark.Thread, b *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
 	var resolutionVal starlark.Value
 	var buckets int
-	if err := starlark.UnpackArgs(b.Name(), args, kwargs, "resolution?", &resolutionVal, "buckets?", &buckets); err != nil {
+	if err := starlark.UnpackArgs(b.Name(), args, kwargs, "resolution?", &resolutionVal, "buckets?", (*countValue)(&buckets)); err != nil {
 		return nil, err
 	}
 
@@ -642,7 +642,7 @@ func (p *starlarkProfile) methodTree(_ *starlark.Thread, b *starlark.Builtin, ar
 	var method string
 	depth := 4
 	minPct := 1.0
-	if err := starlark.UnpackArgs(b.Name(), args, kwargs, "method?", &method, "depth?", &depth, "min_pct?", &minPct); err != nil {
+	if err := starlark.UnpackArgs(b.Name(), args, kwargs, "method?", &method, "depth?", (*countValue)(&depth), "min_pct?", &minPct); err != nil {
 		return nil, err
 	}
 	return starlark.String(computeTreeString(p.stacks(), method, depth, minPct)), nil
@@ -665,7 +665,7 @@ func (p *starlarkProfile) methodCallers(_ *starlark.Thread, b *starlark.Builtin,
 	var method string
 	depth := 4
 	minPct := 1.0
-	if err := starlark.UnpackArgs(b.Name(), args, kwargs, "method", &method, "depth?", &depth, "min_pct?", &minPct); err != nil {
+	if err := starlark.UnpackArgs(b.Name(), args, kwargs, "method", &method, "depth?", (*countValue)(&depth), "min_pct?", &minPct); err != nil {
 		return nil, err
 	}
 	if method == "" {
@@ -731,7 +731,7 @@ func (b *starlarkBucket) buildProfile() *starlarkProfile {
 func (b *starlarkBucket) methodHot(_ *starlark.Thread, bn *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
 	n := 5
 	var sortBy string
-	if err := starlark.UnpackArgs(bn.Name(), args, kwargs, "n?", &n, "sort?", &sortBy); err != nil {
+	if err := starlark.UnpackArgs(bn.Name(), args, kwargs, "n?", (*countValue)(&n), "sort?", &sortBy); err != nil {
 		return nil, err
 	}
 	return hotMethodList(b.buildProfile().stacks(), n, false, sortBy)

@@ -32,7 +32,7 @@ func newTreeCmd(ioStreams appIO) *cobra.Command {
 	}
 	shared.register(cmd)
 	cmd.Flags().StringVarP(&method, "method", "m", "", "Substring match on method name")
-	cmd.Flags().IntVar(&depth, "depth", 4, "Max depth")
+	countVar(cmd, &depth, "depth", 4, "Max depth")
 	cmd.Flags().Float64Var(&minPct, "min-pct", 1.0, "Hide nodes below this %")
 	cmd.Flags().StringVar(&hide, "hide", "", "Remove matching frames before analysis (regex)")
 	return cmd

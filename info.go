@@ -64,9 +64,9 @@ func newInfoCmd(ioStreams appIO) *cobra.Command {
 		},
 	}
 	shared.register(cmd)
-	cmd.Flags().IntVar(&expand, "expand", 3, "Auto-expand top N hot methods (0=off)")
-	cmd.Flags().IntVar(&topThreads, "top-threads", 10, "Threads shown (0=all)")
-	cmd.Flags().IntVar(&topMethods, "top-methods", 20, "Hot methods shown (0=all)")
+	countVar(cmd, &expand, "expand", 3, "Auto-expand top N hot methods (0=off)")
+	countVar(cmd, &topThreads, "top-threads", 10, "Threads shown (0=all)")
+	countVar(cmd, &topMethods, "top-methods", 20, "Hot methods shown (0=all)")
 	return cmd
 }
 

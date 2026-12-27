@@ -93,7 +93,7 @@ func newDiffCmd(ioStreams appIO) *cobra.Command {
 	cmd.Flags().StringVarP(&opts.event, "event", "e", "", "Event type: cpu, wall, alloc, lock, or hardware counter name (default: cpu)")
 	cmd.Flags().StringVarP(&opts.thread, "thread", "t", "", "Filter to threads matching substring")
 	cmd.Flags().Float64Var(&opts.minDelta, "min-delta", 0.5, "Hide entries below this % change")
-	cmd.Flags().IntVar(&opts.top, "top", 0, "Limit output rows (default: unlimited)")
+	countVar(cmd, &opts.top, "top", 0, "Limit output rows (default: unlimited)")
 	cmd.Flags().BoolVar(&opts.fqn, "fqn", false, "Show fully-qualified names")
 	cmd.Flags().Var(&singleAssignStringValue{name: "--from", value: &fromStr}, "from", "Start of first time window (single-file JFR diff only)")
 	cmd.Flags().Var(&singleAssignStringValue{name: "--to", value: &toStr}, "to", "End of first time window (single-file JFR diff only)")
@@ -292,7 +292,7 @@ func computeDiff(before, after *stackFile, minDelta float64, top int, fqn bool) 
 
 		switch {
 		case inBefore && inAfter:
-			if math.Abs(delta) < minDelta {
+			if delta == 0 || math.Abs(delta) < minDelta {
 				continue
 			}
 			entry := diffEntry{name: m, fqn: entryFQN, before: b, after: a, delta: delta}

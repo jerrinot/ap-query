@@ -24,7 +24,7 @@ Functions:
       Filters that match nothing give a Profile with .samples == 0.
 
   diff(a, b, min_delta=0.5, top=0, fqn=False) → Diff
-      Compare two Profiles by self%. Returns categorized changes.
+      Compare two Profiles by self%. Returns categorized changes, without unchanged methods.
       top: limit entries per category (0 = unlimited).
       fqn: use fully-qualified names (changes aggregation granularity).
 

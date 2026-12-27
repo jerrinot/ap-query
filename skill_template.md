@@ -47,6 +47,7 @@ Use `{{ASPROF_PATH}}` to record profiles. Common invocations:
 6. **Thread focus**: `{{AP_QUERY_PATH}} hot profile.jfr -t "http-nio" --top 20`
 7. **Compare**:
    `{{AP_QUERY_PATH}} diff before.jfr after.jfr --min-delta 0.5` — REGRESSION/IMPROVEMENT/NEW/GONE.
+   Unchanged methods are never listed. `--min-delta 0` shows every change.
    `{{AP_QUERY_PATH}} diff profile.jfr --from 55s --to 1m05s --vs-from 2m45s --vs-to 3m10s` — compare two windows in one JFR.
 8. **Timeline**: `{{AP_QUERY_PATH}} timeline profile.jfr` — sample distribution over time.
    Use `--from 12s --to 14s` with any command to zoom into a time window.
@@ -127,6 +128,8 @@ samples to the work they belong to, across every thread that worked on it.
   work in this recording". `--from`/`--to`, `-t THREAD` and `--no-idle` scope the samples counted.
 - `{{AP_QUERY_PATH}} spans profile.jfr --list --span 'trades~9:.*' --top 10` — the longest
   spans, with UTC start time and offset. Finds the slowest commit/request.
+  `-t THREAD` keeps spans on matching threads. `--from`/`--to` keep spans that overlap the window,
+  so `--from 12s --to 14s` shows what was running then, including spans that started earlier.
   Use `--during`, `--during-min` and `--where` with the summary to filter sample counts.
   `spans --list` rejects these sample filters.
 - `--span REGEX` on `hot`, `tree`, `callers`, `threads`, `timeline`, ... keeps only samples that
@@ -180,6 +183,9 @@ For point events without durations, use an overlay, then zoom into the window wi
 Use `--fqn` to show fully-qualified class names (e.g. `java.util.HashMap.resize` instead of
 `HashMap.resize`). Available on hot, trace, lines, and diff.
 
+Use `--top N` to limit rows, or `--top 0` for all. By default hot prints 10 rows, spans and user-events 20,
+and diff (per category), lines and threads all. Negative numbers are an error.
+
 ## Empty results and exit codes
 
 - Exit 0: the command ran. This includes empty results, so read the output.
@@ -226,7 +232,7 @@ If only user events match, use `bucket.profile.user_events()` to inspect them in
 `open(path, start=..., end=...)` needs a JFR file and `end >= start`;
 `open(path, event=...)` fails if the file lacks the event. Filters that match nothing give a Profile with `.samples == 0`, so check it before using percentages;
 `Profile.split()` accepts duration strings (`"5s"`, `"1m30s"`) alongside float seconds;
-`diff(a, b, min_delta=0.5, top=0, fqn=False)` compares two Profiles — `top` limits entries per category, `fqn` uses fully-qualified names (changes aggregation granularity).
+`diff(a, b, min_delta=0.5, top=0, fqn=False)` compares two Profiles and skips unchanged methods — `top` limits entries per category, `fqn` uses fully-qualified names (changes aggregation granularity).
 
 For application-specific analysis, `p.user_events("demo.write")` returns records in time order
 with `.offset` in seconds, `.thread`, `.tid`, `.type`, `.data`, `.fields` (string values) and

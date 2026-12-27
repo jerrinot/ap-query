@@ -144,12 +144,12 @@ func newTimelineCmd(ioStreams appIO) *cobra.Command {
 	}
 	shared.register(cmd)
 	cmd.Flags().StringArrayVar(&overlays, "overlay", nil, "Count TYPE at emission time, including buckets with no matching samples (repeatable)")
-	cmd.Flags().IntVar(&buckets, "buckets", 0, "Number of time buckets (at most one per nanosecond, default: auto ~20)")
+	countVar(cmd, &buckets, "buckets", 0, "Number of time buckets (at most one per nanosecond, default: auto ~20)")
 	cmd.Flags().StringVar(&resolution, "resolution", "", "Fixed width for bucket labels (e.g. 1s, 500ms). Counts stop at the window end")
 	cmd.Flags().StringVar(&compare, "compare", "", "Compare events as a ratio (cpu,wall or wall,cpu; incompatible with --event/--method/--pct/--hide/--top/--no-top-method)")
 	cmd.Flags().StringVarP(&method, "method", "m", "", "Only count samples containing METHOD")
 	cmd.Flags().BoolVar(&noTopMethod, "no-top-method", false, "Omit per-bucket hot method annotation")
-	cmd.Flags().IntVar(&topN, "top", 0, "Show up to N buckets by sample count, then buckets with only overlay events")
+	countVar(cmd, &topN, "top", 0, "Show up to N buckets by sample count, then buckets with only overlay events")
 	cmd.Flags().BoolVar(&pctFlag, "pct", false, "Show method percentage per bucket")
 	cmd.Flags().StringVar(&hide, "hide", "", "Remove matching frames before analysis (regex)")
 	return cmd

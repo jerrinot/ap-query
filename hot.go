@@ -37,7 +37,7 @@ func newHotCmd(ioStreams appIO) *cobra.Command {
 		},
 	}
 	shared.register(cmd)
-	cmd.Flags().IntVar(&top, "top", 10, "Limit output rows")
+	countVar(cmd, &top, "top", 10, "Limit output rows (0 = unlimited)")
 	cmd.Flags().BoolVar(&fqn, "fqn", false, "Show fully-qualified names")
 	cmd.Flags().Float64Var(&assertBelow, "assert-below", 0, "Exit 1 if top method self% >= F or there are no samples (for CI gates)")
 	return cmd

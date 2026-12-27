@@ -29,7 +29,7 @@ func newLinesCmd(ioStreams appIO) *cobra.Command {
 	}
 	shared.register(cmd)
 	cmd.Flags().StringVarP(&method, "method", "m", "", "Substring match on method name (required)")
-	cmd.Flags().IntVar(&top, "top", 0, "Limit output rows (default: unlimited)")
+	countVar(cmd, &top, "top", 0, "Limit output rows (default: unlimited)")
 	cmd.Flags().BoolVar(&fqn, "fqn", false, "Show fully-qualified names")
 	return cmd
 }

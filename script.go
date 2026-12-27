@@ -289,7 +289,7 @@ func builtinDiff(_ *starlark.Thread, b *starlark.Builtin, args starlark.Tuple, k
 		"a", &a,
 		"b", &bProf,
 		"min_delta?", &minDelta,
-		"top?", &top,
+		"top?", (*countValue)(&top),
 		"fqn?", &fqn,
 	); err != nil {
 		return nil, err

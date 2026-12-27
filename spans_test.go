@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	"maps"
 	"strings"
 	"testing"
 	"time"
@@ -236,6 +237,91 @@ func TestSpansCommandThreadFilter(t *testing.T) {
 	line = findLine(stdout, "inside")
 	if line == "" || strings.Fields(line)[0] == "0" {
 		t.Errorf("expected samples for the main thread, got %q", line)
+	}
+}
+
+// --list shows spans, not samples, so the thread and the window select spans.
+func TestSpansCommandListScope(t *testing.T) {
+	t.Parallel()
+	// "main" runs from 7ms for 12.8s. t0 and t1 run for 1.5s and start every 1.6s, the
+	// first at 10ms and the third at 3.21s.
+	tests := []struct {
+		name string
+		args string
+		want map[string]int // listed spans by "thread tag"
+	}{
+		{"all", "", map[string]int{"DestroyJavaVM main": 1, "span-worker-0 t0": 8, "span-worker-1 t1": 8}},
+		{"thread", "--thread span-worker-0", map[string]int{"span-worker-0 t0": 8}},
+		{"thread substring", "-t worker", map[string]int{"span-worker-0 t0": 8, "span-worker-1 t1": 8}},
+		{"unknown thread", "-t nope", nil},
+		{"window inside spans", "--from 3500ms --to 4s", map[string]int{"DestroyJavaVM main": 1, "span-worker-0 t0": 1, "span-worker-1 t1": 1}},
+		{"window over two rounds", "--from 2s --to 4s", map[string]int{"DestroyJavaVM main": 1, "span-worker-0 t0": 2, "span-worker-1 t1": 2}},
+		{"from only", "--from 11500ms", map[string]int{"DestroyJavaVM main": 1, "span-worker-0 t0": 1, "span-worker-1 t1": 1}},
+		{"to only", "--to 1s", map[string]int{"DestroyJavaVM main": 1, "span-worker-0 t0": 1, "span-worker-1 t1": 1}},
+		{"after the recording", "--from 1h", nil},
+		{"thread, window and tag", "-t worker --from 3500ms --to 4s --span t1", map[string]int{"span-worker-1 t1": 1}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			args := append([]string{"spans", spansMultichunkFixture, "--list", "--top", "0"}, strings.Fields(tt.args)...)
+			code, stdout, stderr := runCLIForTest(t, args, nil)
+			if code != 0 {
+				t.Fatalf("exit %d: %s", code, stderr)
+			}
+			if tt.want == nil {
+				if stdout != "No spans match.\n" {
+					t.Fatalf("expected no spans, got:\n%s", stdout)
+				}
+				return
+			}
+			got := make(map[string]int)
+			total := 0
+			for _, line := range strings.Split(strings.TrimSpace(stdout), "\n")[2:] {
+				fields := strings.Fields(line) // start offset duration thread tag
+				got[fields[3]+" "+fields[4]]++
+				total++
+			}
+			if !maps.Equal(got, tt.want) {
+				t.Errorf("got spans %v, want %v", got, tt.want)
+			}
+			if !strings.HasPrefix(stdout, fmt.Sprintf("Spans: %d, ", total)) {
+				t.Errorf("header does not count the %d listed spans:\n%s", total, stdout)
+			}
+		})
+	}
+}
+
+func TestDurationWindowOverlaps(t *testing.T) {
+	t.Parallel()
+	closed := &durationWindow{fromNanos: 100, toNanos: 200}
+	from := &durationWindow{fromNanos: 100, toNanos: -1}
+	to := &durationWindow{fromNanos: -1, toNanos: 200}
+	tests := []struct {
+		name          string
+		window        *durationWindow
+		start, length int64
+		want          bool
+	}{
+		{"no window", nil, 0, 1, true},
+		{"inside", closed, 120, 10, true},
+		{"covers the window", closed, 0, 1000, true},
+		{"crosses the start", closed, 50, 51, true},
+		{"crosses the end", closed, 199, 50, true},
+		{"ends at the start", closed, 50, 50, false},
+		{"starts at the end", closed, 200, 50, false},
+		{"empty at the start", closed, 100, 0, true},
+		{"empty at the end", closed, 200, 0, false},
+		{"empty before", closed, 99, 0, false},
+		{"from: later", from, 5000, 1, true},
+		{"from: earlier", from, 0, 100, false},
+		{"to: earlier", to, 0, 1, true},
+		{"to: before the recording", to, -50, 10, true},
+		{"to: later", to, 200, 1, false},
+	}
+	for _, tt := range tests {
+		if got := tt.window.overlaps(tt.start, tt.length); got != tt.want {
+			t.Errorf("%s: overlaps(%d, %d) = %v, want %v", tt.name, tt.start, tt.length, got, tt.want)
+		}
 	}
 }
 

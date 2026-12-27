@@ -25,7 +25,7 @@ func newThreadsCmd(ioStreams appIO) *cobra.Command {
 		},
 	}
 	shared.register(cmd)
-	cmd.Flags().IntVar(&top, "top", 0, "Limit output rows (default: unlimited)")
+	countVar(cmd, &top, "top", 0, "Limit output rows (default: unlimited)")
 	cmd.Flags().BoolVar(&group, "group", false, "Group threads by normalized name")
 	return cmd
 }

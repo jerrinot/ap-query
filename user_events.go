@@ -45,15 +45,12 @@ such as "" for an empty value and "<missing>" for the literal string.`,
 	cmd.Flags().StringVar(&o.group, "group-by", "", "Summarize by payload field")
 	cmd.Flags().BoolVar(&o.list, "list", false, "Print individual records")
 	cmd.Flags().StringVar(&o.order, "sort", "", "Sort --list by field descending, numeric values first")
-	cmd.Flags().IntVar(&o.top, "top", 20, "Limit output rows (0 = unlimited)")
+	countVar(cmd, &o.top, "top", 20, "Limit output rows (0 = unlimited)")
 	return cmd
 }
 
 func (o *userOptions) run(ioStreams appIO, path string) error {
 	ioStreams = ioStreams.withDefaults()
-	if o.top < 0 {
-		return fmt.Errorf("--top must not be negative")
-	}
 	if o.group != "" && o.list {
 		return fmt.Errorf("--group-by cannot be used with --list")
 	}

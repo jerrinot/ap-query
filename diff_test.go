@@ -2,6 +2,7 @@ package main
 
 import (
 	"io"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -170,6 +171,52 @@ func TestCmdDiffFiltersSmallNewGone(t *testing.T) {
 	if !strings.Contains(out, "no significant changes") {
 		t.Errorf("expected 'no significant changes' with high minDelta, got %q", out)
 	}
+}
+
+func TestCmdDiffSkipsUnchangedMethods(t *testing.T) {
+	t.Parallel()
+	before := makeStackFile([]stack{
+		{frames: []string{"Same.s"}, count: 10},
+		{frames: []string{"Up.u"}, count: 5},
+		{frames: []string{"Down.d"}, count: 5},
+	})
+	after := makeStackFile([]stack{ // twice the samples, so equal counts are not equal shares
+		{frames: []string{"Same.s"}, count: 20},
+		{frames: []string{"Up.u"}, count: 11},
+		{frames: []string{"Down.d"}, count: 9},
+	})
+	tests := []struct {
+		name     string
+		after    *stackFile
+		minDelta float64
+		want     string
+	}{
+		{"changed, no threshold", after, 0, "REGRESSION\n  Up.u 25.0% -> 27.5% (+2.5%)\nIMPROVEMENT\n  Down.d 25.0% -> 22.5% (-2.5%)\n"},
+		{"changed, below threshold", after, 3, "no significant changes\n"},
+		{"same profile, no threshold", before, 0, "no significant changes\n"},
+		{"same profile, negative threshold", before, -1, "no significant changes\n"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			out := captureOut(func(w io.Writer) { cmdDiff(w, before, tt.after, tt.minDelta, 0, false) })
+			if got := squeezeColumns(out); got != tt.want {
+				t.Errorf("got:\n%s\nwant:\n%s", got, tt.want)
+			}
+			if all := computeDiff(before, tt.after, tt.minDelta, 0, false).all; slices.ContainsFunc(all, func(e diffEntry) bool { return e.delta == 0 }) {
+				t.Errorf("unchanged methods in all: %v", all)
+			}
+		})
+	}
+}
+
+// squeezeColumns removes column padding but keeps the indentation.
+func squeezeColumns(s string) string {
+	var b strings.Builder
+	for line := range strings.Lines(s) {
+		body := strings.TrimLeft(line, " ")
+		b.WriteString(line[:len(line)-len(body)] + strings.Join(strings.Fields(body), " ") + "\n")
+	}
+	return b.String()
 }
 
 func TestCmdDiffTopAllCategories(t *testing.T) {

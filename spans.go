@@ -27,8 +27,9 @@ the work in this recording".
 --list: the longest spans, one row each, with UTC start time and offset. Use it to find the
 slowest commit or request, then drill down with --span TAG on hot/tree/callers/timeline.
 
---span/--span-min restrict which spans are shown. --from/--to restrict the samples counted.
---during, --during-min and --where filter summary samples and cannot be used with --list.`,
+--span/--span-min restrict which spans are shown. --thread and --from/--to restrict the samples
+counted. With --list they restrict the spans instead, to those on matching threads that overlap
+the window. --during, --during-min and --where filter summary samples and cannot be used with --list.`,
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if list && (shared.during != "" || shared.duringMin != "" || len(shared.where) > 0) {
@@ -54,7 +55,7 @@ slowest commit or request, then drill down with --span TAG on hot/tree/callers/t
 				fmt.Fprintln(ioStreams.err, "warning: recording has no profiler.Span events (needs async-profiler 4.5+ and an instrumented application)")
 			}
 			if list {
-				cmdSpansList(ioStreams.out, lp.rec.parsed, filter, top)
+				cmdSpansList(ioStreams.out, lp.rec.parsed, filter, shared.thread, req.window, top)
 			} else {
 				samples := lp.samples.filterThread(shared.thread)
 				if shared.noIdle {
@@ -66,7 +67,7 @@ slowest commit or request, then drill down with --span TAG on hot/tree/callers/t
 		},
 	}
 	shared.register(cmd)
-	cmd.Flags().IntVar(&top, "top", 20, "Limit output rows (0 = unlimited)")
+	countVar(cmd, &top, "top", 20, "Limit output rows (0 = unlimited)")
 	cmd.Flags().BoolVar(&list, "list", false, "List the longest spans instead of the per-tag summary")
 	return cmd
 }
@@ -199,11 +200,11 @@ func cmdSpansSummary(w io.Writer, parsed *parsedProfile, eventType string, event
 	}
 }
 
-func cmdSpansList(w io.Writer, parsed *parsedProfile, filter *spanFilter, top int) {
+func cmdSpansList(w io.Writer, parsed *parsedProfile, filter *spanFilter, thread string, window *durationWindow, top int) {
 	spans := make([]*spanEvent, 0, len(parsed.spans))
 	for i := range parsed.spans {
 		s := &parsed.spans[i]
-		if filter.matches(s) {
+		if filter.matches(s) && strings.Contains(s.thread, thread) && window.overlaps(s.offsetNanos, s.durationNanos) {
 			spans = append(spans, s)
 		}
 	}

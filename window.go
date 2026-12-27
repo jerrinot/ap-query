@@ -27,6 +27,16 @@ func (w *durationWindow) contains(offsetNanos int64) bool {
 		(w.toNanos < 0 || offsetNanos < w.toNanos)
 }
 
+// overlaps reports whether an interval was running at some point in the window.
+// An interval of length 0 counts if it starts in the window.
+func (w *durationWindow) overlaps(startNanos, lengthNanos int64) bool {
+	if w == nil {
+		return true
+	}
+	return (w.toNanos < 0 || startNanos < w.toNanos) &&
+		(w.fromNanos < 0 || startNanos >= w.fromNanos || startNanos+lengthNanos > w.fromNanos)
+}
+
 func parseDurationWindow(fromName, fromRaw, toName, toRaw string) (durationWindow, error) {
 	w := durationWindow{
 		fromNanos: -1,
