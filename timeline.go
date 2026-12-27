@@ -278,12 +278,20 @@ func hideFramesInTimedEvents(events []timedEvent, hide *regexp.Regexp) []timedEv
 	for i := range events {
 		e := events[i]
 		var frames []string
-		for _, fr := range e.frames {
+		var lines []uint32
+		for j, fr := range e.frames {
 			if !matchesHide(fr, hide) {
 				frames = append(frames, fr)
+				var ln uint32
+				if j < len(e.lines) {
+					ln = e.lines[j]
+				}
+				lines = append(lines, ln)
 			}
 		}
 		e.frames = frames
+		e.lines = lines
+		e.stackKey = buildStackKeyWithLines(frames, lines)
 		out[i] = e
 	}
 	return out

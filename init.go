@@ -426,7 +426,9 @@ func extractAsprofFromSkill(content string) string {
 		trimmed := strings.TrimSpace(line)
 		if rest, ok := strings.CutPrefix(trimmed, asprofMetaPrefix); ok {
 			if p, ok := strings.CutSuffix(rest, asprofMetaSuffix); ok {
-				return strings.TrimSpace(p)
+				if p = strings.TrimSpace(p); p != "" {
+					return p
+				}
 			}
 		}
 	}

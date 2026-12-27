@@ -462,11 +462,18 @@ func buildStackFile(agg map[stackKey]*aggValue) *stackFile {
 
 func buildStackFileFromTimed(events []timedEvent) *stackFile {
 	agg := make(map[stackKey]*aggValue)
+	hiddenSamples := 0
 	for i := range events {
 		e := &events[i]
+		if len(e.frames) == 0 {
+			hiddenSamples += e.weight
+			continue
+		}
 		addAggSample(agg, stackKey{frames: e.stackKey, thread: e.thread}, e.frames, e.lines, e.weight)
 	}
-	return buildStackFile(agg)
+	sf := buildStackFile(agg)
+	sf.totalSamples += hiddenSamples
+	return sf
 }
 
 type jfrEventInfo struct {

@@ -27,10 +27,7 @@ func cmdEvents(ioStreams appIO, path string) error {
 		return err
 	}
 	if !rec.hasMetadata() {
-		if path == "-" {
-			return fmt.Errorf("events command requires a JFR or pprof file (stdin appears to be collapsed text)")
-		}
-		return fmt.Errorf("events command requires a JFR or pprof file")
+		return fmt.Errorf("events command requires a JFR or pprof file (stdin appears to be collapsed text)")
 	}
 	parsed := rec.parsed
 	if len(parsed.eventCounts) > 0 {

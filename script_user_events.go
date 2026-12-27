@@ -2,14 +2,15 @@ package main
 
 import (
 	"fmt"
+	"io"
 	"sort"
 
 	"go.starlark.net/starlark"
 	"go.starlark.net/starlarkstruct"
 )
 
-func (p *starlarkProfile) userSource(method, name string) (*parsedProfile, error) {
-	parsed, err := p.ensureTimedParsed(true)
+func (p *starlarkProfile) userSource(method, name string, errOut io.Writer) (*parsedProfile, error) {
+	parsed, err := p.ensureTimedParsed(true, errOut)
 	if err != nil {
 		return nil, fmt.Errorf("%s: %w", method, err)
 	}
@@ -26,12 +27,12 @@ func (p *starlarkProfile) includesUserEvent(e userEvent) bool {
 	return e.inScope(p.scopeOrigin(), p.scopeEnd(-1), p.userThread, nil)
 }
 
-func (p *starlarkProfile) methodUserEvents(_ *starlark.Thread, b *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
+func (p *starlarkProfile) methodUserEvents(thread *starlark.Thread, b *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
 	var name string
 	if err := starlark.UnpackArgs(b.Name(), args, kwargs, "type?", &name); err != nil {
 		return nil, err
 	}
-	parsed, err := p.userSource(b.Name(), name)
+	parsed, err := p.userSource(b.Name(), name, scriptIO(thread).err)
 	if err != nil {
 		return nil, err
 	}
@@ -71,7 +72,7 @@ func (p *starlarkProfile) methodUserEvents(_ *starlark.Thread, b *starlark.Built
 	return starlark.NewList(out), nil
 }
 
-func (p *starlarkProfile) methodDuring(_ *starlark.Thread, b *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
+func (p *starlarkProfile) methodDuring(thread *starlark.Thread, b *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
 	var f userFilter
 	var minRaw, maxRaw string
 	var where *starlark.Dict
@@ -100,7 +101,7 @@ func (p *starlarkProfile) methodDuring(_ *starlark.Thread, b *starlark.Builtin, 
 			f.where[key] = value
 		}
 	}
-	parsed, err := p.userSource(b.Name(), f.name)
+	parsed, err := p.userSource(b.Name(), f.name, scriptIO(thread).err)
 	if err != nil {
 		return nil, err
 	}

@@ -70,13 +70,8 @@ func (e *exitError) Error() string { return e.msg }
 
 type profileContext struct {
 	sf          *stackFile
-	parsed      *parsedProfile // nil for collapsed input
 	hasMetadata bool
 	eventType   string
-	eventCounts map[string]int
-	fromNanos   int64
-	toNanos     int64
-	spanNanos   int64
 }
 
 type preprocessOpts struct {
@@ -121,13 +116,8 @@ func preprocessProfile(ioStreams appIO, opts preprocessOpts) (*profileContext, e
 
 	return &profileContext{
 		sf:          sf,
-		parsed:      lp.rec.parsed,
 		hasMetadata: lp.rec.hasMetadata(),
 		eventType:   lp.eventType,
-		eventCounts: lp.eventCounts,
-		fromNanos:   lp.fromNanos,
-		toNanos:     lp.toNanos,
-		spanNanos:   lp.rec.spanNanos(),
 	}, nil
 }
 

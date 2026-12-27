@@ -104,10 +104,12 @@ func cmdScript(ioStreams appIO, args []string) error {
 const threadIOKey = "appIO"
 
 func scriptIO(thread *starlark.Thread) appIO {
-	if v, ok := thread.Local(threadIOKey).(appIO); ok {
-		return v
+	if thread != nil {
+		if v, ok := thread.Local(threadIOKey).(appIO); ok {
+			return v
+		}
 	}
-	return stdIO()
+	return appIO{}.withDefaults()
 }
 
 type extraPredeclared struct {

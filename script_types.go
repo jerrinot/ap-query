@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	"io"
 	"math"
 	"slices"
 	"strings"
@@ -360,7 +361,7 @@ func (p *starlarkProfile) methodGroupBy(thread *starlark.Thread, b *starlark.Bui
 	return dict, nil
 }
 
-func (p *starlarkProfile) ensureTimedParsed(withUsers bool) (*parsedProfile, error) {
+func (p *starlarkProfile) ensureTimedParsed(withUsers bool, errOut io.Writer) (*parsedProfile, error) {
 	if p.timedParsed == nil && p.parsed != nil && p.parsed.timedEvents != nil {
 		p.timedParsed = p.parsed
 	}
@@ -368,14 +369,14 @@ func (p *starlarkProfile) ensureTimedParsed(withUsers bool) (*parsedProfile, err
 		if detectFormat(p.path) != formatJFR {
 			return nil, nil
 		}
-		parsed, err := parseJFRData(p.path, allEventTypes(), parseOpts{collectTimestamps: true, collectUsers: withUsers})
+		parsed, err := parseJFRData(p.path, allEventTypes(), parseOpts{collectTimestamps: true, collectUsers: withUsers, errOut: errOut})
 		if err != nil {
 			return nil, err
 		}
 		p.timedParsed = parsed
 	} else if withUsers && p.timedParsed.userCounts == nil {
 		// A window, split, or earlier timeline already loaded the samples.
-		users, err := parseJFRData(p.path, nil, parseOpts{collectUsers: true})
+		users, err := parseJFRData(p.path, nil, parseOpts{collectUsers: true, errOut: errOut})
 		if err != nil {
 			return nil, err
 		}
@@ -426,7 +427,7 @@ func matchTimedToStacks(all []timedEvent, sf *stackFile) []timedEvent {
 	return out
 }
 
-func (p *starlarkProfile) methodTimeline(_ *starlark.Thread, b *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
+func (p *starlarkProfile) methodTimeline(thread *starlark.Thread, b *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
 	var resolutionVal starlark.Value
 	var buckets int
 	if err := starlark.UnpackArgs(b.Name(), args, kwargs, "resolution?", &resolutionVal, "buckets?", &buckets); err != nil {
@@ -474,7 +475,7 @@ func (p *starlarkProfile) methodTimeline(_ *starlark.Thread, b *starlark.Builtin
 	}
 
 	// With no stacks, emission points alone can still populate the timeline.
-	timed, err := p.ensureTimedParsed(p.samples.totalSamples() == 0)
+	timed, err := p.ensureTimedParsed(p.samples.totalSamples() == 0, scriptIO(thread).err)
 	if err != nil {
 		return nil, fmt.Errorf("timeline: %w", err)
 	}
@@ -527,13 +528,13 @@ func (p *starlarkProfile) methodTimeline(_ *starlark.Thread, b *starlark.Builtin
 	return starlark.NewList(elems), nil
 }
 
-func (p *starlarkProfile) methodSplit(_ *starlark.Thread, b *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
+func (p *starlarkProfile) methodSplit(thread *starlark.Thread, b *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
 	var timesList *starlark.List
 	if err := starlark.UnpackPositionalArgs(b.Name(), args, kwargs, 1, &timesList); err != nil {
 		return nil, err
 	}
 
-	timed, err := p.ensureTimedParsed(false)
+	timed, err := p.ensureTimedParsed(false, scriptIO(thread).err)
 	if err != nil {
 		return nil, fmt.Errorf("split: %w", err)
 	}

@@ -109,7 +109,11 @@ func (r *recording) spanNanos() int64 {
 func (r *recording) sampleSet(event string, timed bool) *sampleSet {
 	if r.parsed != nil {
 		if timed && r.parsed.timedEvents != nil {
-			return newTimedSamples(r.parsed.timedEvents[event])
+			return &sampleSet{
+				sf:       r.parsed.stacksByEvent[event],
+				timed:    r.parsed.timedEvents[event],
+				hasTimed: true,
+			}
 		}
 		return newAggregatedSamples(r.parsed.stacksByEvent[event])
 	}
