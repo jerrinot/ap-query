@@ -4,8 +4,7 @@
 //
 //	ap-query <command> [flags] <file>
 //
-// Input: .jfr/.jfr.gz → JFR binary; .pb.gz/.pb/.pprof → pprof protobuf;
-// all other files → collapsed text; stdin (-) → auto-detect (binary = pprof, text = collapsed).
+// The input format is detected from the content, whatever the file is called.
 package main
 
 import (
@@ -24,6 +23,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"time"
 
@@ -67,63 +67,6 @@ type exitError struct {
 func (e *exitError) Error() string { return e.msg }
 
 // ---------------------------------------------------------------------------
-// Shared preprocessing for stack commands
-// ---------------------------------------------------------------------------
-
-type profileContext struct {
-	sf          *stackFile
-	hasMetadata bool
-	eventType   string
-}
-
-type preprocessOpts struct {
-	path      string
-	eventFlag string
-	thread    string
-	fromStr   string
-	toStr     string
-	noIdle    bool
-	spanTag   string
-	spanMin   string
-	during    string
-	duringMin string
-	where     []string
-}
-
-func preprocessProfile(ioStreams appIO, opts preprocessOpts) (*profileContext, error) {
-	ioStreams = ioStreams.withDefaults()
-	lp, err := loadProfile(ioStreams, profileRequest{
-		path:      opts.path,
-		eventFlag: opts.eventFlag,
-		fromStr:   opts.fromStr,
-		toStr:     opts.toStr,
-		spanTag:   opts.spanTag,
-		spanMin:   opts.spanMin,
-		during:    opts.during,
-		duringMin: opts.duringMin,
-		where:     opts.where,
-	})
-	if err != nil {
-		return nil, err
-	}
-
-	samples := applyStackFilters(ioStreams.err, lp.samples, opts.thread, opts.noIdle)
-	sf := samples.stacks()
-
-	if lp.rec.hasMetadata() {
-		printEventSelectionForSingle(ioStreams.err, lp.eventType, lp.eventReason, lp.eventCounts)
-	}
-	reportSpanAndWindow(ioStreams.err, lp, opts.spanTag, opts.spanMin)
-	reportWallIdleHint(ioStreams.err, sf, lp.eventType, opts.noIdle)
-
-	return &profileContext{
-		sf:          sf,
-		hasMetadata: lp.rec.hasMetadata(),
-		eventType:   lp.eventType,
-	}, nil
-}
-
-// ---------------------------------------------------------------------------
 // Shared flag helpers
 // ---------------------------------------------------------------------------
 
@@ -161,34 +104,101 @@ func (s *scopeFlags) register(cmd *cobra.Command) {
 	cmd.Flags().StringVar(&s.spanMin, "span-min", "", "Match spans of at least this duration, e.g. 500ms (JFR only)")
 }
 
-func (s *sharedFlags) toRequest(path string) profileRequest {
-	return profileRequest{
-		path:      path,
-		eventFlag: s.event,
-		fromStr:   s.from,
-		toStr:     s.to,
-		spanTag:   s.span,
-		spanMin:   s.spanMin,
-		during:    s.during,
-		duringMin: s.duringMin,
-		where:     s.where,
+// parseScope parses the time window and the span filter.
+func (s *scopeFlags) parseScope() (*durationWindow, *spanFilter, error) {
+	window, err := parseDurationWindow("--from", s.from, "--to", s.to)
+	if err != nil {
+		return nil, nil, err
 	}
+	spans, err := parseSpanFilter(s.span, s.spanMin)
+	if err != nil {
+		return nil, nil, err
+	}
+	if !window.specified {
+		return nil, spans, nil
+	}
+	return &window, spans, nil
 }
 
-func (s *sharedFlags) toOpts(path string) preprocessOpts {
-	return preprocessOpts{
-		path:      path,
-		eventFlag: s.event,
-		during:    s.during,
-		duringMin: s.duringMin,
-		where:     s.where,
-		thread:    s.thread,
-		fromStr:   s.from,
-		toStr:     s.to,
-		noIdle:    s.noIdle,
-		spanTag:   s.span,
-		spanMin:   s.spanMin,
+func (s *sharedFlags) toRequest(path string) (profileRequest, error) {
+	req := profileRequest{path: path, event: s.event, scope: s.scopeArgs()}
+	var err error
+	if req.window, req.spanFilter, err = s.parseScope(); err != nil {
+		return req, err
 	}
+	if req.during, err = parseDuring(s.during, s.duringMin, s.where); err != nil {
+		return req, err
+	}
+	switch {
+	case req.spanFilter != nil:
+		req.requireJFR = "--span/--span-min require a JFR file (spans are async-profiler JFR events)"
+	case req.during != nil:
+		req.requireJFR = "--during requires a JFR file"
+	case req.window != nil:
+		req.requireJFR = "--from/--to require a JFR file (pprof and collapsed text have no per-sample timestamps)"
+	}
+	return req, nil
+}
+
+// scopeArgs renders the flags that restrict which samples are loaded.
+func (s *sharedFlags) scopeArgs() string {
+	var args []string
+	add := func(flag, value string) {
+		if value != "" {
+			args = append(args, flag+" "+quoteArg(value))
+		}
+	}
+	add("--from", s.from)
+	add("--to", s.to)
+	add("--span", s.span)
+	add("--span-min", s.spanMin)
+	add("--during", s.during)
+	add("--during-min", s.duringMin)
+	for _, term := range s.where {
+		add("--where", term)
+	}
+	return strings.Join(args, " ")
+}
+
+// quoteArg quotes a flag value if it would be ambiguous in a message.
+func quoteArg(value string) string {
+	if strings.ContainsAny(value, " \t\n\"'") {
+		return strconv.Quote(value)
+	}
+	return value
+}
+
+// load loads the samples that the flags select, reporting the selection on
+// stderr.
+func (s *sharedFlags) load(ioStreams appIO, path string) (*sampleSet, error) {
+	req, err := s.toRequest(path)
+	if err != nil {
+		return nil, err
+	}
+	lp, err := loadProfile(ioStreams, req)
+	if err != nil {
+		return nil, err
+	}
+	samples := applyStackFilters(ioStreams.err, lp.samples, s.thread, s.noIdle, "")
+	printEventSelectionForSingle(ioStreams.err, lp.eventType, lp.eventReason, lp.rec.scopedEventCounts())
+	reportSpans(ioStreams.err, s.span, s.spanMin)
+	reportWindow(ioStreams.err, lp.window)
+	reportWallIdleHint(ioStreams.err, samples.stacks(), lp.eventType, s.noIdle)
+	return samples, nil
+}
+
+// show loads the selected samples and passes their stacks to render. Without
+// samples it prints the reason instead.
+func (s *sharedFlags) show(ioStreams appIO, path string, render func(*stackFile) error) error {
+	samples, err := s.load(ioStreams, path)
+	if err != nil {
+		return err
+	}
+	if samples.empty() {
+		fmt.Fprintln(ioStreams.out, samples.noSamples())
+		return nil
+	}
+	return render(samples.stacks())
 }
 
 // ---------------------------------------------------------------------------
@@ -203,11 +213,14 @@ func newRootCmd(ioStreams appIO) *cobra.Command {
 		Version: version,
 		Long: `ap-query: analyze profiling data (JFR, pprof, or collapsed text)
 
-Input auto-detection:
-  .jfr / .jfr.gz           ->  JFR binary (full feature set)
-  .pb.gz / .pb / .pprof    ->  pprof protobuf (no timeline/--from/--to)
-  everything else           ->  collapsed-stack text (one "frames count" per line)
-  -  (stdin)                ->  auto-detect: binary = pprof, text = collapsed
+Input formats, detected from the content (gzip is fine, file names don't matter):
+  JFR              full feature set, needs a file path
+  pprof            no timeline/--from/--to/--span/--during
+  collapsed text   one "frame;frame count" per line; no event types
+  -                stdin: pprof or collapsed text
+
+Exit codes: 0 = done, also if no sample matched (output starts with "no samples:"
+and names the filter); 1 = error or failed --assert-below; script: see script --help.
 
 Examples:
   ap-query info profile.jfr

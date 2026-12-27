@@ -82,22 +82,22 @@ func TestLoadRecordingAllFormats(t *testing.T) {
 	mustNoErr(t, os.WriteFile(collapsedPath, []byte("A;B 4\n"), 0644))
 	rec, err := loadRecording(collapsedPath, strings.NewReader(""), loadOpts{events: allEventTypes()})
 	mustNoErr(t, err)
-	if rec.format != formatCollapsed || rec.hasMetadata() || rec.sampleSet("cpu", false).totalSamples() != 4 {
+	if rec.format != formatCollapsed || rec.hasMetadata() || rec.sampleSet("cpu").totalSamples() != 4 {
 		t.Fatalf("unexpected collapsed recording: %+v", rec)
 	}
 
 	// Collapsed stdin
 	rec, err = loadRecording("-", strings.NewReader("X;Y 6\n"), loadOpts{events: allEventTypes()})
 	mustNoErr(t, err)
-	if rec.format != formatCollapsed || rec.hasMetadata() || rec.sampleSet("cpu", false).totalSamples() != 6 {
+	if rec.format != formatCollapsed || rec.hasMetadata() || rec.sampleSet("cpu").totalSamples() != 6 {
 		t.Fatalf("unexpected stdin collapsed recording: %+v", rec)
 	}
 
 	// JFR
 	rec, err = loadRecording(jfrFixture("cpu.jfr"), strings.NewReader(""), loadOpts{events: allEventTypes(), collectTimed: true})
 	mustNoErr(t, err)
-	if rec.format != formatJFR || !rec.hasMetadata() || !rec.sampleSet("cpu", true).hasTimed || rec.sampleSet("cpu", true).totalSamples() == 0 {
-		t.Fatalf("unexpected JFR recording: format=%v meta=%v samples=%d", rec.format, rec.hasMetadata(), rec.sampleSet("cpu", true).totalSamples())
+	if rec.format != formatJFR || !rec.hasMetadata() || !rec.sampleSet("cpu").hasTimed || rec.sampleSet("cpu").totalSamples() == 0 {
+		t.Fatalf("unexpected JFR recording: format=%v meta=%v samples=%d", rec.format, rec.hasMetadata(), rec.sampleSet("cpu").totalSamples())
 	}
 
 	// pprof

@@ -20,12 +20,10 @@ func newFilterCmd(ioStreams appIO) *cobra.Command {
 			if method == "" {
 				return fmt.Errorf("-m/--method required")
 			}
-			pctx, err := preprocessProfile(ioStreams, shared.toOpts(args[0]))
-			if err != nil {
-				return err
-			}
-			cmdFilter(ioStreams.out, pctx.sf, method, inclCallers)
-			return nil
+			return shared.show(ioStreams, args[0], func(sf *stackFile) error {
+				cmdFilter(ioStreams.out, sf, method, inclCallers)
+				return nil
+			})
 		},
 	}
 	shared.register(cmd)
@@ -35,10 +33,6 @@ func newFilterCmd(ioStreams appIO) *cobra.Command {
 }
 
 func cmdFilter(w io.Writer, sf *stackFile, method string, includeCallers bool) {
-	if sf.totalSamples == 0 {
-		fmt.Fprintln(w, "no samples (empty profile or all filtered out)")
-		return
-	}
 	matched := 0
 	for i := range sf.stacks {
 		st := &sf.stacks[i]

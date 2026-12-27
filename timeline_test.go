@@ -298,20 +298,6 @@ func TestCmdTimelineZeroSpan(t *testing.T) {
 	}
 }
 
-func TestCmdTimelineCollapsed(t *testing.T) {
-	t.Parallel()
-	// timeline requires JFR — verify detectFormat returns non-JFR for text paths.
-	if detectFormat("-") != formatCollapsed {
-		t.Error("expected detectFormat(-) = formatCollapsed")
-	}
-	if detectFormat("foo.txt") != formatCollapsed {
-		t.Error("expected detectFormat(foo.txt) = formatCollapsed")
-	}
-	if detectFormat("foo.jfr") != formatJFR {
-		t.Error("expected detectFormat(foo.jfr) = formatJFR")
-	}
-}
-
 func TestCmdTimelineResolution(t *testing.T) {
 	t.Parallel()
 	parsed, err := parseJFRData(jfrFixture("cpu.jfr"), allEventTypes(), parseOpts{
@@ -431,15 +417,9 @@ func TestToClamping(t *testing.T) {
 
 func TestTimelineRejectsNonJFR(t *testing.T) {
 	t.Parallel()
-	exitCode, _, stderr := runCLIForTest(t, []string{"timeline", "does-not-exist.collapsed"}, nil)
-	if exitCode == 0 {
-		t.Fatalf("exit code = 0, want non-zero; stderr=%q", stderr)
-	}
-	if !strings.Contains(stderr, "timeline requires a JFR file") {
-		t.Fatalf("expected timeline-only validation error, got %q", stderr)
-	}
-	if strings.Contains(stderr, "no such file or directory") {
-		t.Fatalf("expected rejection before openInput, got %q", stderr)
+	exitCode, stdout, stderr := runCLIForTest(t, []string{"timeline", jfrFixture("perf.collapsed")}, nil)
+	if exitCode != 1 || stdout != "" || !strings.Contains(stderr, "timeline requires a JFR file") {
+		t.Fatalf("exit %d, stdout %q, stderr %q", exitCode, stdout, stderr)
 	}
 }
 
@@ -499,21 +479,13 @@ func TestTimelineBucketCountBound(t *testing.T) {
 	}
 }
 
-func TestFromToCollapsedWarning(t *testing.T) {
+func TestFromToCollapsedRejected(t *testing.T) {
 	t.Parallel()
+	// Ignoring the window would present the whole profile as the slice.
 	exitCode, stdout, stderr := runCLIForTest(t, []string{"hot", "--from", "5s", "--to", "10s", "-"},
 		strings.NewReader("A;B 1\n"))
-	if exitCode != 0 {
-		t.Fatalf("exit code = %d, want 0; stderr=%q", exitCode, stderr)
-	}
-	if !strings.Contains(stderr, "warning: --from/--to ignored for non-JFR input (no timestamps)") {
-		t.Fatalf("expected non-JFR warning, got %q", stderr)
-	}
-	if strings.Contains(stderr, "Window:") {
-		t.Fatalf("did not expect window echo after non-JFR warning, got %q", stderr)
-	}
-	if strings.TrimSpace(stdout) == "" {
-		t.Fatal("expected non-empty hot output")
+	if exitCode != 1 || stdout != "" || !strings.Contains(stderr, "--from/--to require a JFR file") {
+		t.Fatalf("exit %d, stdout %q, stderr %q", exitCode, stdout, stderr)
 	}
 }
 

@@ -1,8 +1,10 @@
-Usage: ap-query script [-c CODE | FILE] [--timeout DURATION] [-- ARGS...]
+Usage: ap-query script (-c CODE | FILE) [--timeout DURATION] [-- ARGS...]
 
-  -c CODE          Execute inline Starlark code
+  -c, --code CODE  Execute inline Starlark code
   --timeout DUR    Script timeout (default: 30s)
   -- ARGS...       Arguments available as ARGS list
+
+Exit codes: 0 = finished, 1 = fail() was called, 2 = bad flags, script error or timeout.
 
 Predeclared:
   ARGS             list[string] — script arguments passed after --
@@ -14,9 +16,12 @@ Starlark built-ins available: len, sorted, enumerate, range, str, int, float,
 Functions:
   open(path, event="cpu", start="", end="", thread="") → Profile
       Load a profile (JFR, pprof, or collapsed text). stdin: open("-").
-      event: cpu, wall, alloc, lock.
-      start/end: time window, Go duration syntax (e.g. "5s", "1m30s"). JFR only.
+      The format is detected from the content, not the file name.
+      event: cpu, wall, alloc, lock, or a hardware counter name. An error if the file
+        lacks it. By default cpu, or the event with the most samples without cpu.
+      start/end: time window, Go duration syntax (e.g. "5s", "1m30s"). An error unless JFR.
       thread: substring match on thread name.
+      Filters that match nothing give a Profile with .samples == 0.
 
   diff(a, b, min_delta=0.5, top=0, fqn=False) → Diff
       Compare two Profiles by self%. Returns categorized changes.

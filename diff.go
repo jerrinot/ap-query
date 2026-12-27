@@ -39,12 +39,16 @@ func (s *singleAssignStringValue) Type() string {
 	return "string"
 }
 
+type diffOpts struct {
+	event    string
+	thread   string
+	minDelta float64
+	top      int
+	fqn      bool
+}
+
 func newDiffCmd(ioStreams appIO) *cobra.Command {
-	var event string
-	var thread string
-	var minDelta float64
-	var top int
-	var fqn bool
+	var opts diffOpts
 	var fromStr string
 	var toStr string
 	var vsFromStr string
@@ -64,9 +68,6 @@ func newDiffCmd(ioStreams appIO) *cobra.Command {
 				if !windowMode {
 					return fmt.Errorf("single-file diff requires two time windows: --from/--to and --vs-from/--vs-to")
 				}
-				if detectFormat(path) != formatJFR {
-					return fmt.Errorf("single-file window diff requires a JFR file")
-				}
 				beforeWindow, err := parseDurationWindow("--from", fromStr, "--to", toStr)
 				if err != nil {
 					return err
@@ -81,19 +82,19 @@ func newDiffCmd(ioStreams appIO) *cobra.Command {
 				if !afterWindow.specified {
 					return fmt.Errorf("single-file diff requires at least one of --vs-from or --vs-to")
 				}
-				return runSingleFileWindowDiff(ioStreams, path, beforeWindow, afterWindow, event, thread, minDelta, top, fqn)
+				return runSingleFileWindowDiff(ioStreams, path, beforeWindow, afterWindow, opts)
 			}
 			if windowMode {
 				return fmt.Errorf("--from/--to/--vs-from/--vs-to can only be used with single-file diff mode")
 			}
-			return runTwoFileDiff(ioStreams, args[0], args[1], event, thread, minDelta, top, fqn)
+			return runTwoFileDiff(ioStreams, args[0], args[1], opts)
 		},
 	}
-	cmd.Flags().StringVarP(&event, "event", "e", "", "Event type: cpu, wall, alloc, lock, or hardware counter name (default: cpu)")
-	cmd.Flags().StringVarP(&thread, "thread", "t", "", "Filter to threads matching substring")
-	cmd.Flags().Float64Var(&minDelta, "min-delta", 0.5, "Hide entries below this % change")
-	cmd.Flags().IntVar(&top, "top", 0, "Limit output rows (default: unlimited)")
-	cmd.Flags().BoolVar(&fqn, "fqn", false, "Show fully-qualified names")
+	cmd.Flags().StringVarP(&opts.event, "event", "e", "", "Event type: cpu, wall, alloc, lock, or hardware counter name (default: cpu)")
+	cmd.Flags().StringVarP(&opts.thread, "thread", "t", "", "Filter to threads matching substring")
+	cmd.Flags().Float64Var(&opts.minDelta, "min-delta", 0.5, "Hide entries below this % change")
+	cmd.Flags().IntVar(&opts.top, "top", 0, "Limit output rows (default: unlimited)")
+	cmd.Flags().BoolVar(&opts.fqn, "fqn", false, "Show fully-qualified names")
 	cmd.Flags().Var(&singleAssignStringValue{name: "--from", value: &fromStr}, "from", "Start of first time window (single-file JFR diff only)")
 	cmd.Flags().Var(&singleAssignStringValue{name: "--to", value: &toStr}, "to", "End of first time window (single-file JFR diff only)")
 	cmd.Flags().Var(&singleAssignStringValue{name: "--vs-from", value: &vsFromStr}, "vs-from", "Start of second time window (single-file JFR diff only)")
@@ -101,52 +102,64 @@ func newDiffCmd(ioStreams appIO) *cobra.Command {
 	return cmd
 }
 
-func runTwoFileDiff(ioStreams appIO, beforePath, afterPath, event, thread string, minDelta float64, top int, fqn bool) error {
+// diffSide is one of the two sample sources of a diff.
+type diffSide struct {
+	name    string
+	counts  map[string]int // samples per event type, nil for collapsed text
+	samples *sampleSet
+}
+
+func runTwoFileDiff(ioStreams appIO, beforePath, afterPath string, opts diffOpts) error {
 	ioStreams = ioStreams.withDefaults()
-	eventExplicit := event != ""
-	eventType := event
-	if eventType == "" {
-		eventType = "cpu"
-	}
-	if !isKnownEventType(eventType) {
-		beforeFmt := detectFormat(beforePath)
-		afterFmt := detectFormat(afterPath)
-		if (beforeFmt == formatCollapsed && beforePath != "-") &&
-			(afterFmt == formatCollapsed && afterPath != "-") {
-			return fmt.Errorf("unknown event type %q (valid: %s)", eventType, validEventTypesString())
-		}
-	}
-
-	eventsToParse := allEventTypes()
-	if eventExplicit {
-		eventsToParse = singleEventType(eventType)
-	}
-
-	beforeRec, err := loadRecording(beforePath, ioStreams.in, loadOpts{events: eventsToParse, errOut: ioStreams.err})
+	lo := loadOpts{events: eventsToParse(opts.event), errOut: ioStreams.err}
+	beforeRec, err := loadRecording(beforePath, ioStreams.in, lo)
 	if err != nil {
 		return err
 	}
-	afterRec, err := loadRecording(afterPath, ioStreams.in, loadOpts{events: eventsToParse, errOut: ioStreams.err})
+	afterRec, err := loadRecording(afterPath, ioStreams.in, lo)
 	if err != nil {
 		return err
 	}
-
-	beforeEventCounts := beforeRec.rawEventCounts()
-	afterEventCounts := afterRec.rawEventCounts()
-	eventType, eventReason := resolveEventTypeForDiff(eventType, eventExplicit, beforeEventCounts, afterEventCounts)
-
-	if eventExplicit && !isKnownEventType(eventType) {
-		combined := combineEventCounts(beforeEventCounts, afterEventCounts)
-		if combined[eventType] == 0 {
-			return eventNotFoundError(eventType, combined, "no events in files")
-		}
+	if err := checkExplicitEvent(opts.event, beforeRec, afterRec); err != nil {
+		return err
 	}
 
-	before := beforeRec.sampleSet(eventType, false).filterThread(thread).stacks()
-	after := afterRec.sampleSet(eventType, false).filterThread(thread).stacks()
-	printEventSelectionForDiff(ioStreams.err, eventType, eventReason, beforeEventCounts, afterEventCounts)
-	cmdDiff(ioStreams.out, before, after, minDelta, top, fqn)
+	event, reason := resolveEventTypeForDiff(cmp.Or(opts.event, defaultEvent), opts.event != "", beforeRec.rawEventCounts(), afterRec.rawEventCounts())
+	side := func(rec *recording) diffSide {
+		return diffSide{name: rec.name, counts: rec.rawEventCounts(), samples: rec.sampleSet(event)}
+	}
+	showDiff(ioStreams, event, reason, side(beforeRec), side(afterRec), opts)
 	return nil
+}
+
+// showDiff applies the thread filter to both sides and prints the comparison.
+// An empty side is called out, because it turns every method into NEW or GONE.
+func showDiff(ioStreams appIO, event string, reason eventSelectionReason, before, after diffSide, opts diffOpts) {
+	printEventSelectionForDiff(ioStreams.err, event, reason, before.counts, after.counts)
+
+	var empty []string
+	for _, side := range []*diffSide{&before, &after} {
+		total := side.samples.totalSamples()
+		side.samples = side.samples.filterThread(opts.thread)
+		switch {
+		case total == 0:
+			empty = append(empty, fmt.Sprintf("%s has no %s samples", side.name, event))
+		case side.samples.empty():
+			empty = append(empty, fmt.Sprintf("all %d samples of %s removed by --thread %s", total, side.name, quoteArg(opts.thread)))
+		}
+	}
+	switch len(empty) {
+	case 2:
+		fmt.Fprintf(ioStreams.out, "no samples: %s\n", strings.Join(empty, "; "))
+		return
+	case 1:
+		category := "NEW"
+		if after.samples.empty() {
+			category = "GONE"
+		}
+		fmt.Fprintf(ioStreams.err, "warning: %s, so everything is listed as %s\n", empty[0], category)
+	}
+	cmdDiff(ioStreams.out, before.samples.stacks(), after.samples.stacks(), opts.minDelta, opts.top, opts.fqn)
 }
 
 func filterTimedWindow(timedByEvent map[string][]timedEvent, w durationWindow) map[string][]timedEvent {
@@ -165,18 +178,8 @@ func filterTimedWindow(timedByEvent map[string][]timedEvent, w durationWindow) m
 	return out
 }
 
-func runSingleFileWindowDiff(ioStreams appIO, path string, beforeWindow, afterWindow durationWindow, event, thread string, minDelta float64, top int, fqn bool) error {
+func runSingleFileWindowDiff(ioStreams appIO, path string, beforeWindow, afterWindow durationWindow, opts diffOpts) error {
 	ioStreams = ioStreams.withDefaults()
-	eventExplicit := event != ""
-	eventType := event
-	if eventType == "" {
-		eventType = "cpu"
-	}
-
-	eventsToParse := allEventTypes()
-	if eventExplicit {
-		eventsToParse = singleEventType(eventType)
-	}
 
 	// Parse the JFR once over the bounding interval of both windows.
 	minFrom := int64(-1)
@@ -189,7 +192,8 @@ func runSingleFileWindowDiff(ioStreams appIO, path string, beforeWindow, afterWi
 	}
 
 	rec, err := loadRecording(path, ioStreams.in, loadOpts{
-		events:       eventsToParse,
+		requireJFR:   "single-file window diff requires a JFR file",
+		events:       eventsToParse(opts.event),
 		collectTimed: true,
 		window:       &durationWindow{fromNanos: minFrom, toNanos: maxTo},
 		errOut:       ioStreams.err,
@@ -197,25 +201,16 @@ func runSingleFileWindowDiff(ioStreams appIO, path string, beforeWindow, afterWi
 	if err != nil {
 		return err
 	}
-
-	beforeTimed := filterTimedWindow(rec.parsed.timedEvents, beforeWindow)
-	afterTimed := filterTimedWindow(rec.parsed.timedEvents, afterWindow)
-	beforeEventCounts := eventCountsFromTimedEvents(beforeTimed)
-	afterEventCounts := eventCountsFromTimedEvents(afterTimed)
-
-	eventType, eventReason := resolveEventTypeForDiff(eventType, eventExplicit, beforeEventCounts, afterEventCounts)
-
-	if eventExplicit {
-		if err := rec.validateExplicitEvent(eventType); err != nil {
-			return err
-		}
+	if err := checkExplicitEvent(opts.event, rec); err != nil {
+		return err
 	}
 
-	before := newTimedSamples(beforeTimed[eventType]).filterThread(thread).stacks()
-	after := newTimedSamples(afterTimed[eventType]).filterThread(thread).stacks()
-
-	printEventSelectionForDiff(ioStreams.err, eventType, eventReason, beforeEventCounts, afterEventCounts)
-	cmdDiff(ioStreams.out, before, after, minDelta, top, fqn)
+	event, reason := resolveEventTypeForDiff(cmp.Or(opts.event, defaultEvent), opts.event != "", rec.rawEventCounts(), rec.rawEventCounts())
+	side := func(name string, w durationWindow) diffSide {
+		timed := filterTimedWindow(rec.parsed.timedEvents, w)
+		return diffSide{name: name, counts: eventCountsFromTimedEvents(timed), samples: newTimedSamples(timed[event])}
+	}
+	showDiff(ioStreams, event, reason, side("the --from/--to window", beforeWindow), side("the --vs-from/--vs-to window", afterWindow), opts)
 	return nil
 }
 

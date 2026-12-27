@@ -3,7 +3,6 @@ package main
 import (
 	"fmt"
 	"io"
-	"os"
 	"strings"
 
 	"github.com/google/pprof/profile"
@@ -70,17 +69,6 @@ func classifyPprofSampleType(st *profile.ValueType) (eventType string, priority 
 // ---------------------------------------------------------------------------
 // pprof → parsedProfile
 // ---------------------------------------------------------------------------
-
-func parsePprofData(path string, stackEvents map[string]struct{}) (*parsedProfile, error) {
-	f, err := os.Open(path)
-	if err != nil {
-		return nil, err
-	}
-	defer f.Close()
-
-	// profile.Parse handles gzip detection internally.
-	return parsePprofFromReader(f, stackEvents)
-}
 
 func parsePprofFromReader(r io.Reader, stackEvents map[string]struct{}) (*parsedProfile, error) {
 	prof, err := profile.Parse(r)

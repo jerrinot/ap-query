@@ -18,12 +18,10 @@ func newThreadsCmd(ioStreams appIO) *cobra.Command {
 		Short: "Thread sample distribution",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			pctx, err := preprocessProfile(ioStreams, shared.toOpts(args[0]))
-			if err != nil {
-				return err
-			}
-			cmdThreads(ioStreams.out, pctx.sf, top, group)
-			return nil
+			return shared.show(ioStreams, args[0], func(sf *stackFile) error {
+				cmdThreads(ioStreams.out, sf, top, group)
+				return nil
+			})
 		},
 	}
 	shared.register(cmd)
@@ -194,9 +192,7 @@ func groupThreads(entries []threadEntry) []threadGroupEntry {
 func cmdThreads(w io.Writer, sf *stackFile, top int, group bool) {
 	ranked, noThread, hasThread := computeThreads(sf)
 	if !hasThread {
-		if sf.totalSamples > 0 {
-			fmt.Fprintln(w, "no thread info in this file")
-		}
+		fmt.Fprintln(w, "no thread info in this file")
 		return
 	}
 

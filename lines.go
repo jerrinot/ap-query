@@ -22,11 +22,9 @@ func newLinesCmd(ioStreams appIO) *cobra.Command {
 			if method == "" {
 				return fmt.Errorf("-m/--method required")
 			}
-			pctx, err := preprocessProfile(ioStreams, shared.toOpts(args[0]))
-			if err != nil {
-				return err
-			}
-			return cmdLines(ioStreams.out, pctx.sf, method, top, fqn)
+			return shared.show(ioStreams, args[0], func(sf *stackFile) error {
+				return cmdLines(ioStreams.out, sf, method, top, fqn)
+			})
 		},
 	}
 	shared.register(cmd)
@@ -97,10 +95,6 @@ func computeLines(sf *stackFile, method string, top int, fqn bool) (result []lin
 }
 
 func cmdLines(w io.Writer, sf *stackFile, method string, top int, fqn bool) error {
-	if sf.totalSamples == 0 {
-		fmt.Fprintln(w, "no samples (empty profile or all filtered out)")
-		return nil
-	}
 	ranked, hasMethod := computeLines(sf, method, top, fqn)
 	if ranked == nil {
 		if hasMethod {

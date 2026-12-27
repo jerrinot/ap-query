@@ -51,9 +51,6 @@ such as "" for an empty value and "<missing>" for the literal string.`,
 
 func (o *userOptions) run(ioStreams appIO, path string) error {
 	ioStreams = ioStreams.withDefaults()
-	if detectFormat(path) != formatJFR {
-		return fmt.Errorf("user-events requires a JFR file")
-	}
 	if o.top < 0 {
 		return fmt.Errorf("--top must not be negative")
 	}
@@ -67,15 +64,12 @@ func (o *userOptions) run(ioStreams appIO, path string) error {
 	if err != nil {
 		return err
 	}
-	window, err := parseDurationWindow("--from", o.from, "--to", o.to)
+	window, sf, err := o.parseScope()
 	if err != nil {
 		return err
 	}
-	sf, err := parseSpanFilter(o.span, o.spanMin)
-	if err != nil {
-		return err
-	}
-	lo := loadOpts{collectUsers: true, collectSpans: sf != nil, errOut: ioStreams.err}
+	from, to := window.bounds()
+	lo := loadOpts{requireJFR: "user-events requires a JFR file", collectUsers: true, collectSpans: sf != nil, errOut: ioStreams.err}
 	if o.name != "" {
 		lo.userTypes = []string{o.name}
 	}
@@ -93,7 +87,7 @@ func (o *userOptions) run(ioStreams appIO, path string) error {
 	}
 	events := p.userEvents[:0]
 	for _, e := range p.userEvents {
-		if !e.inScope(window.fromNanos, window.toNanos, o.thread, spans) || !e.matchesFields(where) {
+		if !e.inScope(from, to, o.thread, spans) || !e.matchesFields(where) {
 			continue
 		}
 		events = append(events, e)

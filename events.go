@@ -19,15 +19,12 @@ func newEventsCmd(ioStreams appIO) *cobra.Command {
 
 func cmdEvents(ioStreams appIO, path string) error {
 	ioStreams = ioStreams.withDefaults()
-	if path != "-" && detectFormat(path) == formatCollapsed {
-		return fmt.Errorf("events command requires a JFR or pprof file")
-	}
 	rec, err := loadRecording(path, ioStreams.in, loadOpts{countUsers: true, errOut: ioStreams.err})
 	if err != nil {
 		return err
 	}
 	if !rec.hasMetadata() {
-		return fmt.Errorf("events command requires a JFR or pprof file (stdin appears to be collapsed text)")
+		return fmt.Errorf("events command requires a JFR or pprof file (%s is collapsed text, which has no event types)", rec.name)
 	}
 	parsed := rec.parsed
 	if len(parsed.eventCounts) > 0 {

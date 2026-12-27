@@ -2,7 +2,6 @@ package main
 
 import (
 	"bytes"
-	"compress/gzip"
 	"encoding/binary"
 	"io"
 	"math"
@@ -86,7 +85,7 @@ func TestStackLinesParallel(t *testing.T) {
 func TestParseCollapsedBasic(t *testing.T) {
 	t.Parallel()
 	r := strings.NewReader("A;B;C 10\nX;Y 5\n")
-	sf, err := parseCollapsed(r)
+	sf, err := parseCollapsed(r, io.Discard)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -109,7 +108,7 @@ func TestParseCollapsedBasic(t *testing.T) {
 func TestParseCollapsedThreads(t *testing.T) {
 	t.Parallel()
 	r := strings.NewReader("[main tid=1];A;B 10\n[worker];C 5\n")
-	sf, err := parseCollapsed(r)
+	sf, err := parseCollapsed(r, io.Discard)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -131,7 +130,7 @@ func TestParseCollapsedThreads(t *testing.T) {
 func TestParseCollapsedLineAnnotations(t *testing.T) {
 	t.Parallel()
 	r := strings.NewReader("A.main:10_[0];B.process:42_[j] 100\n")
-	sf, err := parseCollapsed(r)
+	sf, err := parseCollapsed(r, io.Discard)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -150,7 +149,7 @@ func TestParseCollapsedLineAnnotations(t *testing.T) {
 func TestParseCollapsedEmptyLines(t *testing.T) {
 	t.Parallel()
 	r := strings.NewReader("\n\nA;B 10\n\nbadline no count\n\nC;D 5\n\n")
-	sf, err := parseCollapsed(r)
+	sf, err := parseCollapsed(r, io.Discard)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -165,7 +164,7 @@ func TestParseCollapsedEmptyLines(t *testing.T) {
 func TestParseCollapsedMixedThreads(t *testing.T) {
 	t.Parallel()
 	r := strings.NewReader("[main tid=1];A;B 10\nC;D 5\n[worker];E 3\n")
-	sf, err := parseCollapsed(r)
+	sf, err := parseCollapsed(r, io.Discard)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -183,7 +182,7 @@ func TestParseCollapsedMixedThreads(t *testing.T) {
 	}
 }
 
-func TestDetectFormat(t *testing.T) {
+func TestClaimedFormat(t *testing.T) {
 	t.Parallel()
 	tests := []struct {
 		path string
@@ -204,9 +203,9 @@ func TestDetectFormat(t *testing.T) {
 		{"unknown", formatCollapsed},
 	}
 	for _, tt := range tests {
-		got := detectFormat(tt.path)
+		got := claimedFormat(tt.path)
 		if got != tt.want {
-			t.Errorf("detectFormat(%q) = %v, want %v", tt.path, got, tt.want)
+			t.Errorf("claimedFormat(%q) = %v, want %v", tt.path, got, tt.want)
 		}
 	}
 }
@@ -303,19 +302,22 @@ func TestSplitCollapsedLineEdgeCases(t *testing.T) {
 		line      string
 		wantStr   string
 		wantCount int
+		wantOK    bool
 	}{
-		{"A;B;C 10", "A;B;C", 10},
-		{"", "", 0},
-		{"nospace", "", 0},
-		{"A;B -5", "", 0},
-		{"A;B 0", "", 0},
-		{"A;B abc", "", 0},
-		{" 10", "", 0}, // space at position 0, i < 1
+		{"A;B;C 10", "A;B;C", 10, true},
+		{"a method with spaces 3", "a method with spaces", 3, true},
+		{"A;B 0", "A;B", 0, true}, // well formed, just no samples
+		{"", "", 0, false},
+		{"nospace", "", 0, false},
+		{"A;B -5", "", 0, false},
+		{"A;B 1.5", "", 0, false},
+		{"A;B abc", "", 0, false},
+		{" 10", "", 0, false}, // space at position 0, i < 1
 	}
 	for _, tt := range tests {
-		s, c := splitCollapsedLine(tt.line)
-		if s != tt.wantStr || c != tt.wantCount {
-			t.Errorf("splitCollapsedLine(%q) = (%q, %d), want (%q, %d)", tt.line, s, c, tt.wantStr, tt.wantCount)
+		s, c, ok := splitCollapsedLine(tt.line)
+		if s != tt.wantStr || c != tt.wantCount || ok != tt.wantOK {
+			t.Errorf("splitCollapsedLine(%q) = (%q, %d, %v), want (%q, %d, %v)", tt.line, s, c, ok, tt.wantStr, tt.wantCount, tt.wantOK)
 		}
 	}
 }
@@ -358,7 +360,7 @@ func TestFilterByThreadEmpty(t *testing.T) {
 func TestParseCollapsedOnlyThreadMarker(t *testing.T) {
 	t.Parallel()
 	r := strings.NewReader("[main tid=1] 10\n")
-	sf, err := parseCollapsed(r)
+	sf, err := parseCollapsed(r, io.Discard)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -389,125 +391,11 @@ func TestOpenInputCollapsed(t *testing.T) {
 	}
 }
 
-func TestOpenReaderGzip(t *testing.T) {
-	t.Parallel()
-	dir := t.TempDir()
-	path := filepath.Join(dir, "stacks.txt.gz")
-
-	var buf bytes.Buffer
-	gw := gzip.NewWriter(&buf)
-	gw.Write([]byte("A;B;C 10\nX;Y 5\n"))
-	gw.Close()
-	mustNoErr(t, os.WriteFile(path, buf.Bytes(), 0644))
-
-	rc, err := openReader(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer rc.Close()
-
-	sf, err := parseCollapsed(rc)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(sf.stacks) != 2 {
-		t.Fatalf("expected 2 stacks, got %d", len(sf.stacks))
-	}
-	if sf.totalSamples != 15 {
-		t.Errorf("totalSamples=%d, want 15", sf.totalSamples)
-	}
-}
-
 func TestOpenInputNonExistent(t *testing.T) {
 	t.Parallel()
 	_, _, err := openInput("/nonexistent/file.txt", "cpu")
 	if err == nil {
 		t.Error("expected error for nonexistent file")
-	}
-}
-
-func TestReadJFRBytesNonExistent(t *testing.T) {
-	t.Parallel()
-	_, err := readJFRBytes("/nonexistent/file.jfr")
-	if err == nil {
-		t.Error("expected error for nonexistent file")
-	}
-}
-
-func TestReadJFRBytesRegular(t *testing.T) {
-	t.Parallel()
-	dir := t.TempDir()
-	path := filepath.Join(dir, "test.jfr")
-	content := []byte("fake jfr content")
-	mustNoErr(t, os.WriteFile(path, content, 0644))
-
-	data, err := readJFRBytes(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !bytes.Equal(data, content) {
-		t.Errorf("content = %q, want %q", data, content)
-	}
-}
-
-func TestReadJFRBytesGzip(t *testing.T) {
-	t.Parallel()
-	dir := t.TempDir()
-	path := filepath.Join(dir, "test.jfr.gz")
-
-	var buf bytes.Buffer
-	gw := gzip.NewWriter(&buf)
-	gw.Write([]byte("fake jfr content"))
-	gw.Close()
-	mustNoErr(t, os.WriteFile(path, buf.Bytes(), 0644))
-
-	data, err := readJFRBytes(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if string(data) != "fake jfr content" {
-		t.Errorf("content = %q, want 'fake jfr content'", data)
-	}
-}
-
-func TestOpenReaderPlainFile(t *testing.T) {
-	t.Parallel()
-	dir := t.TempDir()
-	path := filepath.Join(dir, "stacks.txt")
-	mustNoErr(t, os.WriteFile(path, []byte("A;B 10\n"), 0644))
-
-	rc, err := openReader(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer rc.Close()
-
-	data, err := io.ReadAll(rc)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if string(data) != "A;B 10\n" {
-		t.Errorf("content = %q", data)
-	}
-}
-
-func TestOpenReaderNonExistent(t *testing.T) {
-	t.Parallel()
-	_, err := openReader("/nonexistent/file.txt")
-	if err == nil {
-		t.Error("expected error")
-	}
-}
-
-func TestOpenReaderBadGzip(t *testing.T) {
-	t.Parallel()
-	dir := t.TempDir()
-	path := filepath.Join(dir, "bad.gz")
-	mustNoErr(t, os.WriteFile(path, []byte("not gzip data"), 0644))
-
-	_, err := openReader(path)
-	if err == nil {
-		t.Error("expected error for bad gzip")
 	}
 }
 
@@ -637,7 +525,7 @@ func TestCollapseRoundTrip(t *testing.T) {
 			collapsed := captureOut(func(w io.Writer) { cmdCollapse(w, jfrSF) })
 
 			// 3. Parse collapsed text back
-			roundTripSF, err := parseCollapsed(strings.NewReader(collapsed))
+			roundTripSF, err := parseCollapsed(strings.NewReader(collapsed), io.Discard)
 			if err != nil {
 				t.Fatalf("parseCollapsed: %v", err)
 			}
@@ -684,7 +572,7 @@ func TestParsePerfCollapsed(t *testing.T) {
 	}
 	defer f.Close()
 
-	sf, err := parseCollapsed(f)
+	sf, err := parseCollapsed(f, io.Discard)
 	if err != nil {
 		t.Fatalf("parseCollapsed: %v", err)
 	}
@@ -1019,9 +907,9 @@ func TestTicksToNanos(t *testing.T) {
 func TestScanChunkHeaders(t *testing.T) {
 	t.Parallel()
 	// Test with actual cpu.jfr fixture (single chunk).
-	buf, err := readJFRBytes(jfrFixture("cpu.jfr"))
+	buf, err := readInput(jfrFixture("cpu.jfr"), nil)
 	if err != nil {
-		t.Fatalf("readJFRBytes: %v", err)
+		t.Fatalf("readInput: %v", err)
 	}
 	origin, span, err := scanChunkHeaders(buf, nil)
 	if err != nil {
@@ -1042,9 +930,9 @@ func TestScanChunkHeaders(t *testing.T) {
 
 func TestScanChunkHeadersMultiChunk(t *testing.T) {
 	t.Parallel()
-	buf, err := readJFRBytes(jfrFixture("multichunk.jfr"))
+	buf, err := readInput(jfrFixture("multichunk.jfr"), nil)
 	if err != nil {
-		t.Fatalf("readJFRBytes: %v", err)
+		t.Fatalf("readInput: %v", err)
 	}
 	origin, span, err := scanChunkHeaders(buf, nil)
 	if err != nil {
@@ -1170,30 +1058,6 @@ func TestPctOfZeroTotal(t *testing.T) {
 	result := pctOf(10, 0)
 	if result != 0 {
 		t.Errorf("pctOf(10, 0) = %f, want 0", result)
-	}
-}
-
-func TestGzipTruncatedChecksum(t *testing.T) {
-	t.Parallel()
-	// Create a valid gzip stream, then truncate the last 4 bytes (CRC32 trailer).
-	var buf bytes.Buffer
-	gw := gzip.NewWriter(&buf)
-	gw.Write([]byte("A;B;C 10\n"))
-	gw.Close()
-	full := buf.Bytes()
-	truncated := full[:len(full)-4]
-
-	tmp := filepath.Join(t.TempDir(), "bad.txt.gz")
-	mustNoErr(t, os.WriteFile(tmp, truncated, 0644))
-
-	rc, err := openReader(tmp)
-	if err != nil {
-		t.Fatalf("openReader: %v", err)
-	}
-	_, readErr := io.ReadAll(rc)
-	closeErr := rc.Close()
-	if readErr == nil && closeErr == nil {
-		t.Error("expected error for truncated gzip, got none")
 	}
 }
 

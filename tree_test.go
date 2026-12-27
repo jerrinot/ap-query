@@ -37,32 +37,6 @@ func TestCmdCallersNoMatch(t *testing.T) {
 	}
 }
 
-func TestCmdTreeEmpty(t *testing.T) {
-	t.Parallel()
-	sf := makeStackFile(nil)
-
-	out := captureOut(func(w io.Writer) {
-		cmdTree(w, sf, "A.a", 4, 1.0)
-	})
-
-	if !strings.Contains(out, "no samples") {
-		t.Errorf("expected 'no samples' message, got %q", out)
-	}
-}
-
-func TestCmdCallersEmpty(t *testing.T) {
-	t.Parallel()
-	sf := makeStackFile(nil)
-
-	out := captureOut(func(w io.Writer) {
-		cmdCallers(w, sf, "A.a", 4, 1.0)
-	})
-
-	if !strings.Contains(out, "no samples") {
-		t.Errorf("expected 'no samples' message, got %q", out)
-	}
-}
-
 func TestPrintTreeMultipleMatches(t *testing.T) {
 	t.Parallel()
 	sf := makeStackFile([]stack{
@@ -229,19 +203,6 @@ func TestCmdTreeNoMethodWithThreadFilter(t *testing.T) {
 	// Should NOT show Main.start from main thread
 	if strings.Contains(out, "Main.start") {
 		t.Errorf("should not show 'Main.start' (filtered out), got:\n%s", out)
-	}
-}
-
-func TestCmdTreeNoMethodEmpty(t *testing.T) {
-	t.Parallel()
-	sf := makeStackFile(nil)
-
-	out := captureOut(func(w io.Writer) {
-		cmdTree(w, sf, "", 4, 1.0)
-	})
-
-	if !strings.Contains(out, "no samples") {
-		t.Errorf("expected 'no samples' message, got %q", out)
 	}
 }
 
@@ -510,19 +471,6 @@ func TestCmdTraceNoMatch(t *testing.T) {
 
 	if !strings.Contains(out, "no stacks matching") {
 		t.Errorf("expected 'no stacks matching', got %q", out)
-	}
-}
-
-func TestCmdTraceEmpty(t *testing.T) {
-	t.Parallel()
-	sf := makeStackFile(nil)
-
-	out := captureOut(func(w io.Writer) {
-		cmdTrace(w, sf, "A.a", 0.0, false)
-	})
-
-	if !strings.Contains(out, "no samples") {
-		t.Errorf("expected 'no samples' message, got %q", out)
 	}
 }
 

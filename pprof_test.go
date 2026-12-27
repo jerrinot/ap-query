@@ -29,7 +29,7 @@ var (
 
 // Format detection
 
-func TestDetectFormatPprof(t *testing.T) {
+func TestClaimedFormatPprof(t *testing.T) {
 	t.Parallel()
 	tests := []struct {
 		path string
@@ -43,9 +43,9 @@ func TestDetectFormatPprof(t *testing.T) {
 		{"PROFILE.PPROF", formatPprof},
 	}
 	for _, tt := range tests {
-		got := detectFormat(tt.path)
+		got := claimedFormat(tt.path)
 		if got != tt.want {
-			t.Errorf("detectFormat(%q) = %v, want %v", tt.path, got, tt.want)
+			t.Errorf("claimedFormat(%q) = %v, want %v", tt.path, got, tt.want)
 		}
 	}
 }
@@ -405,7 +405,7 @@ func TestPprofEvents(t *testing.T) {
 
 func TestPprofEventsCollapsedRejected(t *testing.T) {
 	t.Parallel()
-	err := cmdEvents(appIO{out: io.Discard, err: io.Discard}, "stacks.txt")
+	err := cmdEvents(discardIO(), jfrFixture("perf.collapsed"))
 	if err == nil || !strings.Contains(err.Error(), "requires a JFR or pprof file") {
 		t.Errorf("expected rejection for collapsed text, got: %v", err)
 	}
@@ -449,8 +449,8 @@ func TestPprofTimelineError(t *testing.T) {
 	path := pprofCPUFixture
 
 	_, err := loadProfile(discardIO(), profileRequest{
-		path:          path,
-		requireJFRMsg: "timeline requires a JFR file (pprof and collapsed text lack per-sample timestamps)",
+		path:       path,
+		requireJFR: "timeline requires a JFR file (pprof and collapsed text lack per-sample timestamps)",
 	})
 	if err == nil {
 		t.Fatal("expected error for timeline with pprof")
@@ -460,22 +460,11 @@ func TestPprofTimelineError(t *testing.T) {
 	}
 }
 
-func TestPprofFromToWarning(t *testing.T) {
+func TestPprofFromToRejected(t *testing.T) {
 	t.Parallel()
-	path := pprofCPUFixture
-
-	var errBuf bytes.Buffer
-	_, err := preprocessProfile(appIO{out: io.Discard, err: &errBuf}, preprocessOpts{
-		path:    path,
-		fromStr: "5s",
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	stderr := errBuf.String()
-
-	if !strings.Contains(stderr, "--from/--to ignored") {
-		t.Errorf("expected --from/--to warning, got stderr:\n%s", stderr)
+	code, stdout, stderr := runCLIForTest(t, []string{"hot", pprofCPUFixture, "--from", "5s"}, nil)
+	if code != 1 || stdout != "" || !strings.Contains(stderr, "--from/--to require a JFR file") {
+		t.Errorf("exit %d, stdout %q, stderr %q", code, stdout, stderr)
 	}
 }
 
@@ -508,8 +497,8 @@ func TestPprofStdinAllocEventResolution(t *testing.T) {
 	t.Parallel()
 	// Pipe an alloc pprof via stdin — event type should auto-resolve to "alloc"
 	// even though no --event flag is given (default would be "cpu").
-	// Before the fix, this produced zero samples because detectFormat("-")
-	// always returned formatCollapsed, skipping event resolution.
+	// Before the fix, this produced zero samples because stdin
+	// was always treated as collapsed text, skipping event resolution.
 	path := pprofAllocFixture
 	data, err := os.ReadFile(path)
 	if err != nil {
@@ -601,23 +590,23 @@ func TestPprofOpenInput(t *testing.T) {
 	}
 }
 
-// preprocessProfile integration
+// loadProfile integration
 
-func TestPprofPreprocessProfile(t *testing.T) {
+func TestPprofLoadProfile(t *testing.T) {
 	t.Parallel()
 	path := pprofCPUFixture
 
-	pctx, err := preprocessProfile(appIO{out: io.Discard, err: io.Discard}, preprocessOpts{
+	lp, err := loadProfile(discardIO(), profileRequest{
 		path: path,
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !pctx.hasMetadata {
+	if !lp.rec.hasMetadata() {
 		t.Error("expected hasMetadata=true")
 	}
-	if pctx.eventType != "cpu" {
-		t.Errorf("expected event=cpu, got %s", pctx.eventType)
+	if lp.eventType != "cpu" {
+		t.Errorf("expected event=cpu, got %s", lp.eventType)
 	}
 }
 
@@ -649,7 +638,7 @@ func TestPprofScriptStartEndRejected(t *testing.T) {
 
 	stderr := runScriptExpectFail(t, script)
 
-	if !strings.Contains(stderr, "start/end not supported for pprof") {
+	if !strings.Contains(stderr, "start/end require a JFR file") {
 		t.Errorf("expected start/end error, got stderr:\n%s", stderr)
 	}
 }
@@ -1548,7 +1537,7 @@ func TestPprofCollapseRoundTrip(t *testing.T) {
 	collapsed := collapsedBuf.String()
 
 	// Re-parse as collapsed text.
-	sf2, err := parseCollapsed(strings.NewReader(collapsed))
+	sf2, err := parseCollapsed(strings.NewReader(collapsed), io.Discard)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1578,29 +1567,29 @@ func TestPprofAllocEvents(t *testing.T) {
 
 // Explicit --event flag with pprof
 
-func TestPprofPreprocessProfileAllocEvent(t *testing.T) {
+func TestPprofLoadProfileAllocEvent(t *testing.T) {
 	t.Parallel()
 	path := pprofAllocFixture
 
-	pctx, err := preprocessProfile(appIO{out: io.Discard, err: io.Discard}, preprocessOpts{
-		path:      path,
-		eventFlag: "alloc",
+	lp, err := loadProfile(discardIO(), profileRequest{
+		path:  path,
+		event: "alloc",
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if pctx.eventType != "alloc" {
-		t.Errorf("expected event=alloc, got %s", pctx.eventType)
+	if lp.eventType != "alloc" {
+		t.Errorf("expected event=alloc, got %s", lp.eventType)
 	}
 }
 
-func TestPprofPreprocessProfileInvalidEvent(t *testing.T) {
+func TestPprofLoadProfileInvalidEvent(t *testing.T) {
 	t.Parallel()
 	path := pprofCPUFixture
 
-	_, err := preprocessProfile(appIO{out: io.Discard, err: io.Discard}, preprocessOpts{
-		path:      path,
-		eventFlag: "invalid_event",
+	_, err := loadProfile(discardIO(), profileRequest{
+		path:  path,
+		event: "invalid_event",
 	})
 	if err == nil {
 		t.Fatal("expected error for invalid event type")
@@ -2048,7 +2037,7 @@ func TestPprofScriptOpenStdinStartEndRejected(t *testing.T) {
 	if exitCode == 0 {
 		t.Fatal("expected non-zero exit for start/end on stdin pprof")
 	}
-	if !strings.Contains(stderr, "start/end not supported") {
+	if !strings.Contains(stderr, "start/end require a JFR file") {
 		t.Errorf("expected start/end rejection error, got:\n%s", stderr)
 	}
 }
@@ -2357,7 +2346,7 @@ func TestPprofGzipStdinStillWorks(t *testing.T) {
 	}
 }
 
-func TestStdinLooksBinary(t *testing.T) {
+func TestLooksBinary(t *testing.T) {
 	t.Parallel()
 	tests := []struct {
 		name   string
@@ -2382,9 +2371,9 @@ func TestStdinLooksBinary(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got := stdinLooksBinary(tt.data)
+			got := looksBinary(tt.data)
 			if got != tt.binary {
-				t.Errorf("stdinLooksBinary(%v) = %v, want %v", tt.data, got, tt.binary)
+				t.Errorf("looksBinary(%v) = %v, want %v", tt.data, got, tt.binary)
 			}
 		})
 	}

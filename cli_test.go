@@ -8,33 +8,6 @@ import (
 	"testing"
 )
 
-func TestEventSelectionAfterFilter(t *testing.T) {
-	t.Parallel()
-	// Parse multi.jfr with a time range that may exclude some event types.
-	parsed, err := parseJFRData(jfrFixture("multi.jfr"), allEventTypes(), parseOpts{
-		collectTimestamps: true,
-	})
-	if err != nil {
-		t.Fatalf("parseJFRData: %v", err)
-	}
-	// Should have multiple event types.
-	if len(parsed.timedEvents) == 0 {
-		t.Fatal("expected timed events")
-	}
-	// Recompute counts from timed events.
-	filteredCounts := make(map[string]int)
-	for et, events := range parsed.timedEvents {
-		for _, e := range events {
-			filteredCounts[et] += e.weight
-		}
-	}
-	// resolveEventType should work on filtered counts.
-	eventType, _ := resolveEventType("cpu", false, filteredCounts)
-	if eventType == "" {
-		t.Error("resolveEventType returned empty")
-	}
-}
-
 func TestPerCommandHelp(t *testing.T) {
 	t.Parallel()
 	commands := []string{"hot", "tree", "trace", "callers", "threads", "filter", "events", "collapse", "diff", "lines", "info", "timeline"}
@@ -117,53 +90,49 @@ func TestNoIdleHint(t *testing.T) {
 
 func TestHotBranchMissesAutoSelect(t *testing.T) {
 	t.Parallel()
-	pctx, err := preprocessProfile(discardIO(), preprocessOpts{
+	lp, err := loadProfile(discardIO(), profileRequest{
 		path: jfrFixture("branch-misses.jfr"),
 	})
 	if err != nil {
-		t.Fatalf("preprocessProfile: %v", err)
+		t.Fatalf("loadProfile: %v", err)
 	}
-	if pctx.eventType != "branch-misses" {
-		t.Errorf("expected auto-selected event type 'branch-misses', got %q", pctx.eventType)
+	if lp.eventType != "branch-misses" {
+		t.Errorf("expected auto-selected event type 'branch-misses', got %q", lp.eventType)
 	}
-	if pctx.sf == nil || pctx.sf.totalSamples == 0 {
+	if lp.samples.empty() {
 		t.Errorf("expected non-empty stackFile")
 	}
 }
 
 func TestHotBranchMissesExplicit(t *testing.T) {
 	t.Parallel()
-	pctx, err := preprocessProfile(discardIO(), preprocessOpts{
-		eventFlag: "branch-misses",
-		path:      jfrFixture("branch-misses.jfr"),
+	lp, err := loadProfile(discardIO(), profileRequest{
+		event: "branch-misses",
+		path:  jfrFixture("branch-misses.jfr"),
 	})
 	if err != nil {
-		t.Fatalf("preprocessProfile: %v", err)
+		t.Fatalf("loadProfile: %v", err)
 	}
-	if pctx.eventType != "branch-misses" {
-		t.Errorf("expected event type 'branch-misses', got %q", pctx.eventType)
+	if lp.eventType != "branch-misses" {
+		t.Errorf("expected event type 'branch-misses', got %q", lp.eventType)
 	}
-	if pctx.sf == nil || pctx.sf.totalSamples == 0 {
+	if lp.samples.empty() {
 		t.Errorf("expected non-empty stackFile")
 	}
 }
 
 func TestHotBranchMissesCpuFails(t *testing.T) {
 	t.Parallel()
-	pctx, err := preprocessProfile(discardIO(), preprocessOpts{
-		eventFlag: "cpu",
-		path:      jfrFixture("branch-misses.jfr"),
+	_, err := loadProfile(discardIO(), profileRequest{
+		event: "cpu",
+		path:  jfrFixture("branch-misses.jfr"),
 	})
-	if err != nil {
-		t.Fatalf("preprocessProfile: %v", err)
-	}
-	// cpu is a known event type so it won't error, but the stackFile should be empty
-	if pctx.sf.totalSamples != 0 {
-		t.Errorf("expected 0 cpu samples in branch-misses.jfr, got %d", pctx.sf.totalSamples)
+	if err == nil || !strings.Contains(err.Error(), `event "cpu" not found`) || !strings.Contains(err.Error(), "available: branch-misses") {
+		t.Fatalf("expected cpu to be missing, got: %v", err)
 	}
 }
 
-func TestPreprocessBranchMissesCollapsedReject(t *testing.T) {
+func TestBranchMissesCollapsedReject(t *testing.T) {
 	t.Parallel()
 	// Create a temp collapsed file
 	tmp, err := os.CreateTemp("", "test-*.txt")
@@ -174,9 +143,9 @@ func TestPreprocessBranchMissesCollapsedReject(t *testing.T) {
 	fmt.Fprintln(tmp, "A;B;C 10")
 	tmp.Close()
 
-	_, err = preprocessProfile(discardIO(), preprocessOpts{
-		eventFlag: "branch-misses",
-		path:      tmp.Name(),
+	_, err = loadProfile(discardIO(), profileRequest{
+		event: "branch-misses",
+		path:  tmp.Name(),
 	})
 	if err == nil {
 		t.Fatalf("expected error for unknown event on collapsed text")
@@ -186,7 +155,7 @@ func TestPreprocessBranchMissesCollapsedReject(t *testing.T) {
 	}
 }
 
-func TestPreprocessCollapsedStdinRejectsUnknownEvent(t *testing.T) {
+func TestCollapsedStdinRejectsUnknownEvent(t *testing.T) {
 	t.Parallel()
 	// Collapsed text via stdin with an unknown event should be rejected.
 	stdin := strings.NewReader("A;B;C 10\n")
@@ -202,9 +171,9 @@ func TestPreprocessCollapsedStdinRejectsUnknownEvent(t *testing.T) {
 func TestPostParseValidationUnknownEvent(t *testing.T) {
 	t.Parallel()
 	// Requesting a non-existent perf event on a cpu.jfr should fail post-parse
-	_, err := preprocessProfile(discardIO(), preprocessOpts{
-		eventFlag: "cache-misses",
-		path:      jfrFixture("cpu.jfr"),
+	_, err := loadProfile(discardIO(), profileRequest{
+		event: "cache-misses",
+		path:  jfrFixture("cpu.jfr"),
 	})
 	if err == nil {
 		t.Fatalf("expected error for 'cache-misses' on cpu.jfr")
@@ -218,26 +187,26 @@ func TestHotBranchMissesExplicitWithEmptyWindow(t *testing.T) {
 	t.Parallel()
 	// -e branch-misses --from 1h on branch-misses.jfr: the window is empty
 	// but the event exists in the file; should succeed with empty output.
-	pctx, err := preprocessProfile(discardIO(), preprocessOpts{
-		eventFlag: "branch-misses",
-		path:      jfrFixture("branch-misses.jfr"),
-		fromStr:   "1h",
+	lp, err := loadProfile(discardIO(), profileRequest{
+		event:  "branch-misses",
+		path:   jfrFixture("branch-misses.jfr"),
+		window: &durationWindow{fromNanos: 3600e9, toNanos: -1},
 	})
 	if err != nil {
 		t.Fatalf("expected no error for empty window, got: %v", err)
 	}
-	if pctx.sf.totalSamples != 0 {
-		t.Errorf("expected 0 samples in empty window, got %d", pctx.sf.totalSamples)
+	if lp.samples.totalSamples() != 0 {
+		t.Errorf("expected 0 samples in empty window, got %d", lp.samples.totalSamples())
 	}
 }
 
 func TestHotCacheMissesOnCpuWithEmptyWindow(t *testing.T) {
 	t.Parallel()
 	// -e cache-misses --from 1h on cpu.jfr: event doesn't exist at all.
-	_, err := preprocessProfile(discardIO(), preprocessOpts{
-		eventFlag: "cache-misses",
-		path:      jfrFixture("cpu.jfr"),
-		fromStr:   "1h",
+	_, err := loadProfile(discardIO(), profileRequest{
+		event:  "cache-misses",
+		path:   jfrFixture("cpu.jfr"),
+		window: &durationWindow{fromNanos: 3600e9, toNanos: -1},
 	})
 	if err == nil {
 		t.Fatalf("expected error for 'cache-misses' on cpu.jfr")

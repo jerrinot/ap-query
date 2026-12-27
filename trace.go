@@ -22,18 +22,17 @@ func newTraceCmd(ioStreams appIO) *cobra.Command {
 			if method == "" {
 				return fmt.Errorf("-m/--method required")
 			}
-			pctx, err := preprocessProfile(ioStreams, shared.toOpts(args[0]))
+			hideRe, err := compileHideRegex(hide)
 			if err != nil {
 				return err
 			}
-			sf := pctx.sf
-			if re, err := compileHideRegex(hide); err != nil {
-				return err
-			} else if re != nil {
-				sf = sf.hideFrames(re)
-			}
-			cmdTrace(ioStreams.out, sf, method, minPct, fqn)
-			return nil
+			return shared.show(ioStreams, args[0], func(sf *stackFile) error {
+				if hideRe != nil {
+					sf = sf.hideFrames(hideRe)
+				}
+				cmdTrace(ioStreams.out, sf, method, minPct, fqn)
+				return nil
+			})
 		},
 	}
 	shared.register(cmd)
@@ -45,10 +44,6 @@ func newTraceCmd(ioStreams appIO) *cobra.Command {
 }
 
 func cmdTrace(w io.Writer, sf *stackFile, method string, minPct float64, fqn bool) {
-	if sf.totalSamples == 0 {
-		fmt.Fprintln(w, "no samples (empty profile or all filtered out)")
-		return
-	}
 	writeTrace(w, sf, method, minPct, fqn)
 }
 

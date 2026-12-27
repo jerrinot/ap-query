@@ -3,7 +3,6 @@ package main
 import (
 	"cmp"
 	"fmt"
-	"io"
 	"math"
 	"regexp"
 	"slices"
@@ -85,9 +84,16 @@ func newTimelineCmd(ioStreams appIO) *cobra.Command {
 				}
 			}
 
-			req := shared.toRequest(args[0])
+			hideRe, err := compileHideRegex(hide)
+			if err != nil {
+				return err
+			}
+			req, err := shared.toRequest(args[0])
+			if err != nil {
+				return err
+			}
 			req.overlays = overlays
-			req.requireJFRMsg = "timeline requires a JFR file (pprof and collapsed text lack per-sample timestamps)"
+			req.requireJFR = "timeline requires a JFR file (pprof and collapsed text lack per-sample timestamps)"
 			req.needTimed = true
 			lp, err := loadProfile(ioStreams, req)
 			if err != nil {
@@ -104,7 +110,6 @@ func newTimelineCmd(ioStreams appIO) *cobra.Command {
 					return err
 				}
 			}
-			win := &durationWindow{fromNanos: lp.fromNanos, toNanos: lp.toNanos}
 			if compareEnabled {
 				return cmdTimelineCompare(ioStreams, lp.rec.parsed, timelineCompareOpts{
 					leftEvent:  compareLeft,
@@ -113,13 +118,13 @@ func newTimelineCmd(ioStreams appIO) *cobra.Command {
 					resolution: resolution,
 					noIdle:     shared.noIdle,
 					thread:     shared.thread,
-					window:     win,
+					window:     lp.window,
 					overlays:   overlays,
 				})
 			}
-			hideRe, err := compileHideRegex(hide)
-			if err != nil {
-				return err
+			if lp.samples.empty() && len(overlays) == 0 {
+				fmt.Fprintln(ioStreams.out, lp.samples.noSamples())
+				return nil
 			}
 			return cmdTimeline(ioStreams, lp.rec.parsed, timelineOpts{
 				eventType:  lp.eventType,
@@ -130,7 +135,7 @@ func newTimelineCmd(ioStreams appIO) *cobra.Command {
 				noIdle:     shared.noIdle,
 				hide:       hideRe,
 				thread:     shared.thread,
-				window:     win,
+				window:     lp.window,
 				topN:       topN,
 				pct:        pctFlag,
 				overlays:   overlays,
@@ -247,32 +252,6 @@ func (b bucketRange) label() string {
 	return formatTimelineTimestamp(b.startNanos, b.width) + "-" + formatTimelineTimestamp(end, b.width)
 }
 
-func filterTimedEventsWithReport(errOut io.Writer, events []timedEvent, noIdle bool, thread, label string) []timedEvent {
-	suffix := ""
-	if label != "" {
-		suffix = " (" + label + ")"
-	}
-	if noIdle {
-		before := sumEventWeights(events)
-		events = filterIdleEvents(events)
-		after := sumEventWeights(events)
-		if before > 0 {
-			fmt.Fprintf(errOut, "Idle filter%s: %d/%d samples remain (%.1f%% idle removed)\n",
-				suffix, after, before, pctOf(before-after, before))
-		}
-	}
-	if thread != "" {
-		before := sumEventWeights(events)
-		events = filterEventsByThread(events, thread)
-		after := sumEventWeights(events)
-		if before > 0 {
-			fmt.Fprintf(errOut, "Thread filter%s: %s — %d/%d samples (%.1f%%)\n",
-				suffix, thread, after, before, pctOf(after, before))
-		}
-	}
-	return events
-}
-
 func hideFramesInTimedEvents(events []timedEvent, hide *regexp.Regexp) []timedEvent {
 	out := make([]timedEvent, len(events))
 	for i := range events {
@@ -339,7 +318,12 @@ func cmdTimeline(ioStreams appIO, parsed *parsedProfile, opts timelineOpts) erro
 	events := parsed.timedEvents[opts.eventType]
 	bucketOrigin, bucketSpan := resolveBucketRange(fromNanos, toNanos, parsed.spanNanos, events)
 
-	events = filterTimedEventsWithReport(ioStreams.err, events, opts.noIdle, opts.thread, "")
+	samples := applyStackFilters(ioStreams.err, newTimedSamples(events), opts.thread, opts.noIdle, "")
+	if samples.whyEmpty != "" && len(opts.overlays) == 0 {
+		fmt.Fprintln(ioStreams.out, samples.noSamples())
+		return nil
+	}
+	events = samples.timed
 	if opts.hide != nil {
 		events = hideFramesInTimedEvents(events, opts.hide)
 	}
@@ -544,8 +528,8 @@ func cmdTimelineCompare(ioStreams appIO, parsed *parsedProfile, opts timelineCom
 	rangeEvents = append(rangeEvents, rightEvents...)
 	bucketOrigin, bucketSpan := resolveBucketRange(fromNanos, toNanos, parsed.spanNanos, rangeEvents)
 
-	leftEvents = filterTimedEventsWithReport(ioStreams.err, leftEvents, opts.noIdle, opts.thread, opts.leftEvent)
-	rightEvents = filterTimedEventsWithReport(ioStreams.err, rightEvents, opts.noIdle, opts.thread, opts.rightEvent)
+	leftEvents = applyStackFilters(ioStreams.err, newTimedSamples(leftEvents), opts.thread, opts.noIdle, opts.leftEvent).timed
+	rightEvents = applyStackFilters(ioStreams.err, newTimedSamples(rightEvents), opts.thread, opts.noIdle, opts.rightEvent).timed
 
 	grid, err := buildTimelineGrid(bucketOrigin, bucketSpan, opts.buckets, opts.resolution, parsed.userEvents, opts.overlays, opts.thread, fromNanos, toNanos)
 	if err != nil {

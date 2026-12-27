@@ -8,6 +8,8 @@ import (
 	"strings"
 )
 
+const defaultEvent = "cpu"
+
 var validEventTypes = []string{"cpu", "wall", "alloc", "lock"}
 
 func isKnownEventType(s string) bool {
@@ -30,6 +32,46 @@ const (
 	eventReasonDiffNoCommonFallback eventSelectionReason = "diff_no_common_fallback"
 	eventReasonDiffOneSidedMetadata eventSelectionReason = "diff_one_sided_metadata"
 )
+
+// eventsToParse returns the event types to read for an --event value: only that
+// one, or all of them so a default can be picked.
+func eventsToParse(event string) map[string]struct{} {
+	if event == "" {
+		return allEventTypes()
+	}
+	return singleEventType(event)
+}
+
+// checkExplicitEvent verifies that an --event value exists in at least one of
+// the recordings. Collapsed text does not record its event type, so if there is
+// nothing else, only the name is checked.
+func checkExplicitEvent(event string, recs ...*recording) error {
+	if event == "" {
+		return nil
+	}
+	var names []string
+	var counts map[string]int
+	for _, r := range recs {
+		if r.hasMetadata() {
+			names = append(names, r.name)
+			counts = combineEventCounts(counts, r.rawEventCounts())
+		}
+	}
+	if len(names) == 0 {
+		if !isKnownEventType(event) {
+			return fmt.Errorf("unknown event type %q (valid: %s)", event, validEventTypesString())
+		}
+		return nil
+	}
+	if counts[event] > 0 {
+		return nil
+	}
+	available := "no sample events"
+	if events := sortedEventNames(counts); len(events) > 0 {
+		available = "available: " + strings.Join(events, ", ")
+	}
+	return fmt.Errorf("event %q not found in %s (%s)", event, strings.Join(names, " or "), available)
+}
 
 func resolveEventType(requested string, explicit bool, counts map[string]int) (selected string, reason eventSelectionReason) {
 	if explicit {
@@ -80,14 +122,12 @@ func resolveEventTypeForDiff(requested string, explicit bool, beforeCounts, afte
 }
 
 func printEventSelectionForSingle(w io.Writer, eventType string, reason eventSelectionReason, counts map[string]int) {
-	if len(counts) <= 1 {
+	others := formatEventList(counts, eventType)
+	if len(others) == 0 {
 		return
 	}
 	fmt.Fprintf(w, "Event: %s (%s)\n", eventType, selectionModeLabel(reason))
-	others := formatEventList(counts, eventType)
-	if len(others) > 0 {
-		fmt.Fprintf(w, "Also available: %s\n", strings.Join(others, ", "))
-	}
+	fmt.Fprintf(w, "Also available: %s\n", strings.Join(others, ", "))
 }
 
 func printEventSelectionForDiff(w io.Writer, eventType string, reason eventSelectionReason, beforeCounts, afterCounts map[string]int) {
@@ -221,12 +261,4 @@ func sortedEventNames(counts map[string]int) []string {
 	}
 	slices.Sort(names)
 	return names
-}
-
-func eventNotFoundError(eventType string, counts map[string]int, emptyReason string) error {
-	available := sortedEventNames(counts)
-	if len(available) == 0 {
-		return fmt.Errorf("event %q not found (%s)", eventType, emptyReason)
-	}
-	return fmt.Errorf("event %q not found (available: %s)", eventType, strings.Join(available, ", "))
 }

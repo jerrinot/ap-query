@@ -13,11 +13,13 @@ Analyze profiling data with `{{AP_QUERY_PATH}}`.
 Run `{{AP_QUERY_PATH}} --help` for full command and flag reference.
 Run `{{AP_QUERY_PATH}} <command> --help` for command-specific help.
 
-Supported input formats:
-- **JFR** (`.jfr`, `.jfr.gz`) — async-profiler recordings. Full feature set including timeline, `--from`/`--to`, threads, `split()`.
-- **pprof** (`.pb.gz`, `.pb`, `.pprof`, `.pprof.gz`) — Go runtime, pprof-rs, gperftools, py-spy, OTel. Supports hot/tree/callers/trace/diff/filter/collapse/lines/events/info/script. No timeline or `--from`/`--to` (pprof lacks per-sample timestamps).
+Supported input formats, detected from the content. File names don't matter (`profile.jfr.1` works)
+and any input may be gzipped. Anything else fails with `not a JFR, pprof or collapsed-stack profile`:
+- **JFR** — async-profiler recordings. Full feature set including timeline, `--from`/`--to`, threads, `split()`.
+- **pprof** — Go runtime, pprof-rs, gperftools, py-spy, OTel. Supports hot/tree/callers/trace/diff/filter/collapse/lines/events/info/script. No timeline or `--from`/`--to` (pprof lacks per-sample timestamps).
 - **Collapsed text** — one `frame;frame;frame count` per line. Most basic format, no event types or line numbers.
-- **stdin** (`-`) — auto-detected: binary = pprof, text = collapsed.
+  A few malformed lines are skipped with a warning on stderr.
+- **stdin** (`-`) — pprof or collapsed text. JFR needs a file path.
 
 Always prefer JFR or pprof over collapsed text. Both preserve event types (cpu/wall/alloc/lock),
 line numbers, and thread info — collapsed text loses event separation and may lack line data.
@@ -50,7 +52,8 @@ Use `{{ASPROF_PATH}}` to record profiles. Common invocations:
    Use `--from 12s --to 14s` with any command to zoom into a time window.
    Use `--top 5` to show only the highest-sample buckets; `-m METHOD --pct` for relative percentages.
    Use `--compare cpu,wall` (or `wall,cpu`) for per-bucket CPU/WALL efficiency ratio (supports `--thread`, `--from/--to`, and bucket controls).
-9. **CI gate**: `{{AP_QUERY_PATH}} hot profile.jfr --assert-below 15.0` — exits 1 if top method >= threshold.
+9. **CI gate**: `{{AP_QUERY_PATH}} hot profile.jfr --assert-below 15.0` — exits 1 with `ASSERT FAILED` if the top method >= threshold
+   or if no samples are left to check.
 10. **Export**: `{{AP_QUERY_PATH}} collapse profile.jfr` — emit collapsed-stack text for external tools.
 11. **Filter**: `{{AP_QUERY_PATH}} filter profile.jfr -m HashMap.resize` — output only stacks passing through a method.
 12. **Script**: `{{AP_QUERY_PATH}} script -c 'CODE'` or `{{AP_QUERY_PATH}} script file.star` — Starlark scripting for custom analysis.
@@ -65,6 +68,11 @@ Use `{{ASPROF_PATH}}` to record profiles. Common invocations:
   was recorded with that event via async-profiler (`-e branch-misses`). These are discovered
   from JFR metadata and auto-selected when they are the only event in the file.
 
+Without `--event`, commands use `cpu`, or the event with the most samples if the file has no `cpu`.
+The choice depends on the whole file, never on `--from`/`--to` or other filters.
+An explicit `--event` that the file lacks is an error that lists the available events.
+`diff` fails only if both files lack it. If one does, a warning says so and everything is NEW or GONE.
+
 When unsure, start with `cpu`. Switch to `wall` if the profile shows low CPU but high latency.
 Use `--no-idle` with wall to strip idle leaf frames (futex, sleep, park, epoll_wait) and see only active work.
 
@@ -75,7 +83,7 @@ When multiple SampleTypes map to the same event, the highest-fidelity value wins
 ## Time-range filtering (`--from`/`--to`)
 
 Use `--from DURATION` and `--to DURATION` (relative to recording start) to restrict any command
-to a time window. **JFR only** — pprof and collapsed text lack per-sample timestamps.
+to a time window. **JFR only** — an error for pprof and collapsed text, which lack per-sample timestamps.
 Values use Go duration syntax: `500ms`, `2s`, `1m30s`.
 
 - `{{AP_QUERY_PATH}} hot profile.jfr --from 12s --to 14s` — hot methods in a 2-second window.
@@ -172,14 +180,25 @@ For point events without durations, use an overlay, then zoom into the window wi
 Use `--fqn` to show fully-qualified class names (e.g. `java.util.HashMap.resize` instead of
 `HashMap.resize`). Available on hot, trace, lines, and diff.
 
+## Empty results and exit codes
+
+- Exit 0: the command ran. This includes empty results, so read the output.
+- Exit 1: an error, or a failed `--assert-below`. The reason is on stderr.
+- `script`: 0 = finished, 1 = `fail()` was called, 2 = bad flags, script error or timeout.
+
+If no samples are left, commands print one line instead of a result, and it names the cause:
+- `no samples: all 1980 samples removed by --thread worker` — loosen or fix that filter.
+  With several scope flags (`--from`, `--span`, `--during`, ...) the line lists all of them. Drop one at a time.
+- `no samples: x.jfr has no sample events` — nothing was sampled. Check `events` for user events.
+
+`collapse` prints this line on stderr to keep stdout clean. `info` shows it next to `Total samples: 0`.
+It does not mean the code is fast or idle. Never report it as a finding without fixing the filter first.
+
 ## No-match feedback
 
 When `-m` matches nothing, commands print `no stacks matching '<method>'` with:
 - **Fuzzy suggestions** — similar method names from the profile (case-insensitive, up to 5).
 - **`$`-expansion hints** — warns about shell variable expansion eating `$` in inner-class names.
-
-If the profile is empty or all samples were removed by filters (`-t`, `--no-idle`, `--from`/`--to`),
-commands print `no samples (empty profile or all filtered out)` instead.
 
 ## Interpretation
 
@@ -193,6 +212,7 @@ For analysis that fixed commands cannot express: cross-event correlation, custom
 compound predicates, multi-file comparison, CI budget enforcement.
 
 Run `{{AP_QUERY_PATH}} script --help` for the full scripting API reference (types, functions, examples).
+Pass either `-c CODE` or a script file. Script arguments go after `--` and arrive in `ARGS`. `--timeout` defaults to 30s.
 
 Key scripting APIs: `Profile.hot(sort="total")` ranks by total time instead of self time;
 `Profile.no_idle()` filters idle leaf frames (scripting equivalent of `--no-idle`);
@@ -203,7 +223,8 @@ Key scripting APIs: `Profile.hot(sort="total")` ranks by total time instead of s
 `Profile.start`/`.end` return scope boundaries in seconds (0/duration for unscoped root profiles; `open(start=..., end=...)`, `split()`, and `bucket.profile` are scoped);
 `Profile.timeline()` limits counts and bucket profiles to the current time window.
 If only user events match, use `bucket.profile.user_events()` to inspect them in zero-sample buckets.
-`open(path, start=..., end=...)` requires `end >= start`;
+`open(path, start=..., end=...)` needs a JFR file and `end >= start`;
+`open(path, event=...)` fails if the file lacks the event. Filters that match nothing give a Profile with `.samples == 0`, so check it before using percentages;
 `Profile.split()` accepts duration strings (`"5s"`, `"1m30s"`) alongside float seconds;
 `diff(a, b, min_delta=0.5, top=0, fqn=False)` compares two Profiles — `top` limits entries per category, `fqn` uses fully-qualified names (changes aggregation granularity).
 

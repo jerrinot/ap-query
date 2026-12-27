@@ -31,28 +31,25 @@ slowest commit or request, then drill down with --span TAG on hot/tree/callers/t
 --during, --during-min and --where filter summary samples and cannot be used with --list.`,
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			if detectFormat(args[0]) != formatJFR {
-				return fmt.Errorf("spans requires a JFR file (spans are async-profiler JFR events)")
-			}
 			if list && (shared.during != "" || shared.duringMin != "" || len(shared.where) > 0) {
 				return fmt.Errorf("--list cannot use --during, --during-min or --where because it lists spans without counting samples")
 			}
-			req := shared.toRequest(args[0])
-			// The command shows spans and counts samples inside them itself; the sample filter
-			// must not be applied up front, it would hide the samples of the other tags.
-			filter, err := parseSpanFilter(req.spanTag, req.spanMin)
+			req, err := shared.toRequest(args[0])
 			if err != nil {
 				return err
 			}
-			req.spanTag = ""
-			req.spanMin = ""
+			req.requireJFR = "spans requires a JFR file (spans are async-profiler JFR events)"
+			// The command shows spans and counts samples inside them itself; the sample filter
+			// must not be applied up front, it would hide the samples of the other tags.
+			filter := req.spanFilter
+			req.spanFilter = nil
 			req.collectSpans = true
 			lp, err := loadProfile(ioStreams, req)
 			if err != nil {
 				return err
 			}
-			printEventSelectionForSingle(ioStreams.err, lp.eventType, lp.eventReason, lp.eventCounts)
-			reportSpanAndWindow(ioStreams.err, lp, "", "")
+			printEventSelectionForSingle(ioStreams.err, lp.eventType, lp.eventReason, lp.rec.scopedEventCounts())
+			reportWindow(ioStreams.err, lp.window)
 			if !lp.rec.parsed.spanEventSeen {
 				fmt.Fprintln(ioStreams.err, "warning: recording has no profiler.Span events (needs async-profiler 4.5+ and an instrumented application)")
 			}

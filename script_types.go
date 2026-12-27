@@ -366,8 +366,8 @@ func (p *starlarkProfile) ensureTimedParsed(withUsers bool, errOut io.Writer) (*
 		p.timedParsed = p.parsed
 	}
 	if p.timedParsed == nil {
-		if detectFormat(p.path) != formatJFR {
-			return nil, nil
+		if p.parsed == nil || !p.parsed.jfr {
+			return nil, nil // no timestamps to read
 		}
 		parsed, err := parseJFRData(p.path, allEventTypes(), parseOpts{collectTimestamps: true, collectUsers: withUsers, errOut: errOut})
 		if err != nil {

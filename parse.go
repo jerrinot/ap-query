@@ -2,16 +2,12 @@ package main
 
 import (
 	"bufio"
-	"bytes"
-	"compress/gzip"
 	"encoding/binary"
 	"fmt"
 	"io"
-	"os"
 	"regexp"
 	"strconv"
 	"strings"
-	"unicode/utf8"
 
 	"github.com/grafana/jfr-parser/parser"
 	"github.com/grafana/jfr-parser/parser/types"
@@ -146,43 +142,6 @@ func resolveThread(p *parser.Parser, ref types.ThreadRef) string {
 // JFR → stackFile
 // ---------------------------------------------------------------------------
 
-func readJFRBytes(path string) ([]byte, error) {
-	f, err := os.Open(path)
-	if err != nil {
-		return nil, err
-	}
-	defer f.Close()
-
-	if strings.HasSuffix(strings.ToLower(path), ".gz") {
-		gr, err := gzip.NewReader(f)
-		if err != nil {
-			return nil, fmt.Errorf("gzip: %w", err)
-		}
-		data, readErr := io.ReadAll(gr)
-		closeErr := gr.Close()
-		if readErr != nil {
-			return nil, readErr
-		}
-		if closeErr != nil {
-			return nil, closeErr
-		}
-		return data, nil
-	}
-
-	// Pre-allocate buffer for non-gzipped files to avoid repeated
-	// slice growing (significant for large files).
-	info, err := f.Stat()
-	if err != nil {
-		return io.ReadAll(f)
-	}
-	buf := make([]byte, info.Size())
-	_, err = io.ReadFull(f, buf)
-	if err != nil {
-		return nil, err
-	}
-	return buf, nil
-}
-
 // stackKey is used to aggregate identical stacks.
 type stackKey struct {
 	frames string // semicolon-joined
@@ -235,6 +194,7 @@ func warnf(w io.Writer, format string, args ...any) {
 }
 
 type parsedProfile struct {
+	jfr           bool // parsed from a JFR recording, which can be re-read with timestamps
 	userCounts    map[string]int
 	userEvents    []userEvent
 	eventCounts   map[string]int
@@ -516,12 +476,19 @@ func classifyEvent(p *parser.Parser, typ def.TypeID, execEventName string) (jfrE
 	}
 }
 
+// parseJFRData reads and parses the JFR recording at path.
 func parseJFRData(path string, stackEvents map[string]struct{}, opts parseOpts) (*parsedProfile, error) {
-	buf, err := readJFRBytes(path)
+	buf, err := readInput(path, nil)
 	if err != nil {
 		return nil, err
 	}
+	if !isJFR(buf) {
+		return nil, errNotJFR(path)
+	}
+	return parseJFR(buf, stackEvents, opts)
+}
 
+func parseJFR(buf []byte, stackEvents map[string]struct{}, opts parseOpts) (*parsedProfile, error) {
 	// Scan chunk headers for origin/span before event parsing.
 	originNanos, spanNanos, scanErr := scanChunkHeaders(buf, opts.errOut)
 	if scanErr != nil {
@@ -710,6 +677,7 @@ func parseJFRData(path string, stackEvents map[string]struct{}, opts parseOpts) 
 	}
 
 	return &parsedProfile{
+		jfr:           true,
 		eventCounts:   counts,
 		userCounts:    users.counts,
 		userEvents:    users.events,
@@ -791,50 +759,18 @@ func eventCountsFromTimedEvents(timedByEvent map[string][]timedEvent) map[string
 // Collapsed-stack text → stackFile
 // ---------------------------------------------------------------------------
 
-// openReader opens a file for reading, handling gzip decompression.
-func openReader(path string) (io.ReadCloser, error) {
-	f, err := os.Open(path)
-	if err != nil {
-		return nil, err
-	}
-	if strings.HasSuffix(strings.ToLower(path), ".gz") {
-		gr, err := gzip.NewReader(f)
-		if err != nil {
-			f.Close()
-			return nil, fmt.Errorf("gzip: %w", err)
-		}
-		return &gzipReadCloser{gz: gr, f: f}, nil
-	}
-	return f, nil
-}
-
-type gzipReadCloser struct {
-	gz *gzip.Reader
-	f  *os.File
-}
-
-func (g *gzipReadCloser) Read(p []byte) (int, error) { return g.gz.Read(p) }
-func (g *gzipReadCloser) Close() error {
-	gzErr := g.gz.Close()
-	fErr := g.f.Close()
-	if gzErr != nil {
-		return gzErr
-	}
-	return fErr
-}
-
-// splitCollapsedLine splits "frames count\n" into the frames string and count.
-// Returns ("", 0) if the line is malformed.
-func splitCollapsedLine(line string) (string, int) {
+// splitCollapsedLine splits "frames count" into the frames string and count.
+// ok is false if the line does not have that shape.
+func splitCollapsedLine(line string) (frames string, count int, ok bool) {
 	i := strings.LastIndexByte(line, ' ')
 	if i < 1 {
-		return "", 0
+		return "", 0, false
 	}
 	count, err := strconv.Atoi(line[i+1:])
-	if err != nil || count <= 0 {
-		return "", 0
+	if err != nil || count < 0 {
+		return "", 0, false
 	}
-	return line[:i], count
+	return line[:i], count, true
 }
 
 // parseThreadFrame checks if frame is "[name]" or "[name tid=N]" and returns
@@ -871,16 +807,30 @@ func parseAnnotatedFrame(frame string) (string, uint32) {
 	return base[:colon], uint32(ln)
 }
 
-func parseCollapsed(r io.Reader) (*stackFile, error) {
+// parseCollapsed reads one "frame;frame count" stack per line. A few damaged
+// lines are skipped with a warning. If most lines have another shape, the
+// input is some other kind of text and parsing fails.
+func parseCollapsed(r io.Reader, errOut io.Writer) (*stackFile, error) {
 	sf := &stackFile{}
+	lineNo, total, bad := 0, 0, 0
+	firstBad := ""
 	scanner := bufio.NewScanner(r)
 	scanner.Buffer(make([]byte, 0, 64*1024), 1024*1024)
 	for scanner.Scan() {
+		lineNo++
 		line := scanner.Text()
-		if line == "" {
+		if strings.TrimSpace(line) == "" {
 			continue
 		}
-		framesStr, count := splitCollapsedLine(line)
+		total++
+		framesStr, count, ok := splitCollapsedLine(line)
+		if !ok {
+			bad++
+			if firstBad == "" {
+				firstBad = fmt.Sprintf("line %d: %.60q", lineNo, line)
+			}
+			continue
+		}
 		if count == 0 {
 			continue
 		}
@@ -920,87 +870,11 @@ func parseCollapsed(r io.Reader) (*stackFile, error) {
 	if err := scanner.Err(); err != nil {
 		return nil, err
 	}
+	if bad > total-bad {
+		return nil, fmt.Errorf("not a JFR, pprof or collapsed-stack profile: %d of %d lines are not \"frame;frame count\" (%s)", bad, total, firstBad)
+	}
+	if bad > 0 {
+		warnf(errOut, "warning: skipped %d of %d lines that are not \"frame;frame count\" (%s)\n", bad, total, firstBad)
+	}
 	return sf, nil
-}
-
-// ---------------------------------------------------------------------------
-// Unified input: auto-detect JFR vs collapsed text
-// ---------------------------------------------------------------------------
-
-type profileFormat int
-
-const (
-	formatCollapsed profileFormat = iota
-	formatJFR
-	formatPprof
-)
-
-func detectFormat(path string) profileFormat {
-	if path == "-" {
-		return formatCollapsed
-	}
-	p := strings.ToLower(path)
-	switch {
-	case strings.HasSuffix(p, ".jfr"), strings.HasSuffix(p, ".jfr.gz"):
-		return formatJFR
-	case strings.HasSuffix(p, ".pb.gz"), strings.HasSuffix(p, ".pb"),
-		strings.HasSuffix(p, ".pprof"), strings.HasSuffix(p, ".pprof.gz"):
-		return formatPprof
-	default:
-		return formatCollapsed
-	}
-}
-
-// stdinResult holds the result of parsing stdin with format auto-detection.
-type stdinResult struct {
-	parsed *parsedProfile // non-nil when stdin contained pprof (gzipped or raw)
-	sf     *stackFile     // non-nil when stdin contained collapsed text
-}
-
-// parseStdin reads all of r and auto-detects the format.
-// Binary content (gzip or raw protobuf) → pprof; printable text → collapsed.
-// When data looks binary but pprof parsing fails AND the data is valid UTF-8,
-// we fall back to collapsed (handles non-ASCII method names like café).
-// Invalid UTF-8 that also fails pprof is genuinely corrupt — we surface the error.
-func parseStdin(r io.Reader, stackEvents map[string]struct{}) (stdinResult, error) {
-	data, err := io.ReadAll(r)
-	if err != nil {
-		return stdinResult{}, err
-	}
-	if stdinLooksBinary(data) {
-		// Binary data — try pprof (profile.Parse handles gzip and raw protobuf).
-		parsed, pprofErr := parsePprofFromReader(bytes.NewReader(data), stackEvents)
-		if pprofErr == nil {
-			return stdinResult{parsed: parsed}, nil
-		}
-		// pprof failed. If the data is valid UTF-8, it's likely text with
-		// non-ASCII characters (e.g. accented method names) — fall back to
-		// collapsed. Otherwise it's corrupt binary — surface the error.
-		if !utf8.Valid(data) {
-			return stdinResult{}, fmt.Errorf("stdin: not valid pprof: %w", pprofErr)
-		}
-	}
-	sf, err := parseCollapsed(bytes.NewReader(data))
-	if err != nil {
-		return stdinResult{}, err
-	}
-	return stdinResult{sf: sf}, nil
-}
-
-// stdinLooksBinary returns true if data contains non-text bytes, indicating
-// binary content (gzip-compressed or raw protobuf) rather than collapsed text.
-// Collapsed text is printable ASCII (0x20–0x7E) plus whitespace (\n, \r, \t).
-// Anything outside that range — control chars below 0x20 or high bytes >= 0x7F
-// (protobuf varints, gzip framing, UTF-8 multibyte) — triggers the binary path.
-func stdinLooksBinary(data []byte) bool {
-	n := len(data)
-	if n > 256 {
-		n = 256
-	}
-	for _, b := range data[:n] {
-		if b > 0x7e || (b < 0x20 && b != '\n' && b != '\r' && b != '\t') {
-			return true
-		}
-	}
-	return false
 }

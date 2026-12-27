@@ -210,21 +210,20 @@ func TestDiffWindowModeValidation(t *testing.T) {
 	t.Parallel()
 	path := jfrFixture("multi.jfr")
 	tests := []struct {
-		name         string
-		args         []string
-		wantZero     bool
-		wantStdout   string
-		wantStderr   string
-		rejectStderr string
+		name       string
+		args       []string
+		wantZero   bool
+		wantStdout string
+		wantStderr string
 	}{
-		{"identical windows", []string{"diff", path, "--from", "0s", "--vs-from", "0s"}, true, "no significant changes", "", ""},
-		{"missing vs window", []string{"diff", path, "--from", "0s"}, false, "", "requires at least one of --vs-from or --vs-to", ""},
-		{"single file without windows", []string{"diff", path}, false, "", "requires two time windows", ""},
-		{"two files with window flags", []string{"diff", path, path, "--from", "0s", "--vs-from", "0s"}, false, "", "can only be used with single-file diff mode", ""},
-		{"non-JFR rejected before open", []string{"diff", "does-not-exist.collapsed", "--from", "0s", "--vs-from", "1s"}, false, "", "single-file window diff requires a JFR file", "no such file or directory"},
-		{"invalid vs range", []string{"diff", path, "--from", "0s", "--vs-from", "2s", "--vs-to", "1s"}, false, "", "--vs-to must be >= --vs-from", ""},
-		{"repeated --to", []string{"diff", path, "--from", "1s", "--to", "2s", "--vs-from", "3s", "--to", "4s"}, false, "", "--to must not be repeated", ""},
-		{"repeated --vs-from", []string{"diff", path, "--from", "1s", "--vs-from", "2s", "--vs-from", "3s"}, false, "", "--vs-from must not be repeated", ""},
+		{"identical windows", []string{"diff", path, "--from", "0s", "--vs-from", "0s"}, true, "no significant changes", ""},
+		{"missing vs window", []string{"diff", path, "--from", "0s"}, false, "", "requires at least one of --vs-from or --vs-to"},
+		{"single file without windows", []string{"diff", path}, false, "", "requires two time windows"},
+		{"two files with window flags", []string{"diff", path, path, "--from", "0s", "--vs-from", "0s"}, false, "", "can only be used with single-file diff mode"},
+		{"non-JFR rejected", []string{"diff", jfrFixture("perf.collapsed"), "--from", "0s", "--vs-from", "1s"}, false, "", "single-file window diff requires a JFR file"},
+		{"invalid vs range", []string{"diff", path, "--from", "0s", "--vs-from", "2s", "--vs-to", "1s"}, false, "", "--vs-to must be >= --vs-from"},
+		{"repeated --to", []string{"diff", path, "--from", "1s", "--to", "2s", "--vs-from", "3s", "--to", "4s"}, false, "", "--to must not be repeated"},
+		{"repeated --vs-from", []string{"diff", path, "--from", "1s", "--vs-from", "2s", "--vs-from", "3s"}, false, "", "--vs-from must not be repeated"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -237,9 +236,6 @@ func TestDiffWindowModeValidation(t *testing.T) {
 			}
 			if tt.wantStderr != "" && !strings.Contains(stderr, tt.wantStderr) {
 				t.Errorf("stderr missing %q:\n%s", tt.wantStderr, stderr)
-			}
-			if tt.rejectStderr != "" && strings.Contains(stderr, tt.rejectStderr) {
-				t.Errorf("stderr unexpectedly contained %q:\n%s", tt.rejectStderr, stderr)
 			}
 		})
 	}
@@ -309,7 +305,7 @@ func TestSingleFileWindowDiffMatchesTwoParses(t *testing.T) {
 				cmdDiff(w, p1.stacksByEvent["cpu"], p2.stacksByEvent["cpu"], 0.5, 0, false)
 			})
 			got := captureAppOut(func(io appIO) {
-				mustNoErr(t, runSingleFileWindowDiff(io, path, tc.w1, tc.w2, "cpu", "", 0.5, 0, false))
+				mustNoErr(t, runSingleFileWindowDiff(io, path, tc.w1, tc.w2, diffOpts{event: "cpu", minDelta: 0.5}))
 			})
 			if got != want {
 				t.Errorf("single-pass diff mismatch:\ngot:\n%s\nwant:\n%s", got, want)

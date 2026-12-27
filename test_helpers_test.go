@@ -2,7 +2,9 @@ package main
 
 import (
 	"bytes"
+	"compress/gzip"
 	"io"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -29,7 +31,40 @@ func openInput(path, eventType string) (*stackFile, bool, error) {
 	if err != nil {
 		return nil, false, err
 	}
-	return rec.sampleSet(eventType, false).stacks(), rec.hasMetadata(), nil
+	return rec.sampleSet(eventType).stacks(), rec.hasMetadata(), nil
+}
+
+func parsePprofData(path string, events map[string]struct{}) (*parsedProfile, error) {
+	rec, err := loadRecording(path, nil, loadOpts{events: events})
+	if err != nil {
+		return nil, err
+	}
+	return rec.parsed, nil
+}
+
+// writeTemp writes a file into a fresh directory and returns its path.
+func writeTemp(t *testing.T, name string, data []byte) string {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), name)
+	mustNoErr(t, os.WriteFile(path, data, 0o600))
+	return path
+}
+
+func gzipped(t *testing.T, data []byte) []byte {
+	t.Helper()
+	var buf bytes.Buffer
+	gw := gzip.NewWriter(&buf)
+	_, err := gw.Write(data)
+	mustNoErr(t, err)
+	mustNoErr(t, gw.Close())
+	return buf.Bytes()
+}
+
+func readFixture(t *testing.T, path string) []byte {
+	t.Helper()
+	data, err := os.ReadFile(path)
+	mustNoErr(t, err)
+	return data
 }
 
 func mustNoErr(t *testing.T, err error) {

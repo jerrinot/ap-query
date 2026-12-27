@@ -1262,19 +1262,6 @@ func TestCmdThreadsNoThreadInfo(t *testing.T) {
 	}
 }
 
-func TestCmdThreadsEmpty(t *testing.T) {
-	t.Parallel()
-	sf := makeStackFile(nil)
-
-	out := captureOut(func(w io.Writer) {
-		cmdThreads(w, sf, 0, false)
-	})
-
-	if strings.TrimSpace(out) != "" {
-		t.Errorf("expected empty output, got %q", out)
-	}
-}
-
 func TestCmdHotAssertBelowFails(t *testing.T) {
 	t.Parallel()
 	sf := makeStackFile([]stack{
@@ -1300,15 +1287,6 @@ func TestCmdHotAssertBelowPasses(t *testing.T) {
 
 	// Each is 50%, threshold 90% → should pass
 	err := cmdHot(io.Discard, sf, 0, false, 90.0)
-	if err != nil {
-		t.Errorf("unexpected error: %v", err)
-	}
-}
-
-func TestCmdHotEmpty(t *testing.T) {
-	t.Parallel()
-	sf := makeStackFile(nil)
-	err := cmdHot(io.Discard, sf, 0, false, 0)
 	if err != nil {
 		t.Errorf("unexpected error: %v", err)
 	}
@@ -1872,36 +1850,6 @@ func TestSuggestMethodsFQNCollision(t *testing.T) {
 		if s == "Service.run" {
 			t.Errorf("expected FQN form, not short name %q, suggestions: %v", s, suggestions)
 		}
-	}
-}
-
-func TestCmdLinesEmpty(t *testing.T) {
-	t.Parallel()
-	sf := makeStackFile(nil)
-
-	var err error
-	out := captureOut(func(w io.Writer) {
-		err = cmdLines(w, sf, "A.a", 0, false)
-	})
-
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-	if !strings.Contains(out, "no samples") {
-		t.Errorf("expected 'no samples' message, got %q", out)
-	}
-}
-
-func TestCmdFilterEmpty(t *testing.T) {
-	t.Parallel()
-	sf := makeStackFile(nil)
-
-	out := captureOut(func(w io.Writer) {
-		cmdFilter(w, sf, "A.a", false)
-	})
-
-	if !strings.Contains(out, "no samples") {
-		t.Errorf("expected 'no samples' message, got %q", out)
 	}
 }
 

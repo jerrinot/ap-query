@@ -21,18 +21,17 @@ func newCallersCmd(ioStreams appIO) *cobra.Command {
 			if method == "" {
 				return fmt.Errorf("-m/--method required")
 			}
-			pctx, err := preprocessProfile(ioStreams, shared.toOpts(args[0]))
+			hideRe, err := compileHideRegex(hide)
 			if err != nil {
 				return err
 			}
-			sf := pctx.sf
-			if re, err := compileHideRegex(hide); err != nil {
-				return err
-			} else if re != nil {
-				sf = sf.hideFrames(re)
-			}
-			cmdCallers(ioStreams.out, sf, method, depth, minPct)
-			return nil
+			return shared.show(ioStreams, args[0], func(sf *stackFile) error {
+				if hideRe != nil {
+					sf = sf.hideFrames(hideRe)
+				}
+				cmdCallers(ioStreams.out, sf, method, depth, minPct)
+				return nil
+			})
 		},
 	}
 	shared.register(cmd)
@@ -44,10 +43,6 @@ func newCallersCmd(ioStreams appIO) *cobra.Command {
 }
 
 func cmdCallers(w io.Writer, sf *stackFile, method string, maxDepth int, minPct float64) {
-	if sf.totalSamples == 0 {
-		fmt.Fprintln(w, "no samples (empty profile or all filtered out)")
-		return
-	}
 	pt := buildCallersPT(sf, method)
 	pt.fprintTree(w, sf, method, maxDepth, minPct, false)
 }

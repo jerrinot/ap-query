@@ -15,11 +15,15 @@ func newCollapseCmd(ioStreams appIO) *cobra.Command {
 		Short: "Emit collapsed-stack text (useful for piping JFR output)",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			pctx, err := preprocessProfile(ioStreams, shared.toOpts(args[0]))
+			samples, err := shared.load(ioStreams, args[0])
 			if err != nil {
 				return err
 			}
-			cmdCollapse(ioStreams.out, pctx.sf)
+			if samples.empty() {
+				// stdout is for stacks only, so other tools can read it
+				fmt.Fprintln(ioStreams.err, samples.noSamples())
+			}
+			cmdCollapse(ioStreams.out, samples.stacks())
 			return nil
 		},
 	}

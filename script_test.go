@@ -3968,16 +3968,41 @@ func TestScriptNonFiniteAndKwargsValidation(t *testing.T) {
 	}
 }
 
-func TestCLIScriptNonPositiveTimeout(t *testing.T) {
+func TestCLIScriptFlags(t *testing.T) {
 	t.Parallel()
-	for _, val := range []string{"0s", "-1s"} {
-		code, _, stderr := runCLIForTest(t, []string{"script", "--timeout", val, "-c", `print(1)`}, nil)
-		if code != 2 {
-			t.Errorf("--timeout %s: expected exit 2, got %d (stderr: %q)", val, code, stderr)
-		}
-		if !strings.Contains(stderr, "positive") {
-			t.Errorf("--timeout %s: expected positive error, got %q", val, stderr)
-		}
+	file := writeTemp(t, "test.star", []byte(`print("file", ARGS)`))
+	tests := []struct {
+		name       string
+		args       []string
+		wantCode   int
+		wantStdout string
+		wantStderr string
+	}{
+		{"timeout with =", []string{"--timeout=1ns", "-c", "while True: pass"}, 2, "", "timed out"},
+		{"timeout after code", []string{"-c", "while True: pass", "--timeout", "1ns"}, 2, "", "timed out"},
+		{"timeout after file", []string{file, "--timeout", "1m"}, 0, "file []\n", ""},
+		{"zero timeout", []string{"--timeout", "0s", "-c", "print(1)"}, 2, "", "--timeout must be positive (got 0s)"},
+		{"negative timeout", []string{"--timeout", "-1s", "-c", "print(1)"}, 2, "", "--timeout must be positive (got -1s)"},
+		{"bad timeout", []string{"--timeout", "abc", "-c", "print(1)"}, 2, "", `invalid argument "abc" for "--timeout"`},
+		{"missing timeout", []string{file, "--timeout"}, 2, "", "flag needs an argument: --timeout"},
+		{"unknown flag", []string{"--timout", "5s", "-c", "print(1)"}, 2, "", "unknown flag: --timout"},
+		{"missing code", []string{"-c"}, 2, "", "flag needs an argument: 'c' in -c"},
+		{"empty code", []string{"-c", ""}, 2, "", "-c requires a non-empty script"},
+		{"empty code and file", []string{file, "-c", ""}, 2, "", "-c requires a non-empty script"},
+		{"file and code", []string{file, "-c", "print(1)"}, 2, "", "after -c CODE; pass script arguments after --"},
+		{"two files", []string{file, "extra"}, 2, "", `unexpected argument "extra" after the script file; pass script arguments after --`},
+		{"no script", nil, 2, "", "requires -c"},
+		{"only script arguments", []string{"--", "a"}, 2, "", "requires -c"},
+		{"arguments for file", []string{file, "--", "a", "b"}, 0, `file ["a", "b"]` + "\n", ""},
+		{"arguments look like flags", []string{"-c", "print(ARGS)", "--", "--help", "-c"}, 0, `["--help", "-c"]` + "\n", ""},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			code, stdout, stderr := runCLIForTest(t, append([]string{"script"}, tt.args...), nil)
+			if code != tt.wantCode || stdout != tt.wantStdout || !strings.Contains(stderr, tt.wantStderr) {
+				t.Errorf("exit %d, stdout %q, stderr %q", code, stdout, stderr)
+			}
+		})
 	}
 }
 

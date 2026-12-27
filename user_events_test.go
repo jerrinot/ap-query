@@ -210,7 +210,7 @@ print(len(open(p.path, start="0s").user_events()))
 		t.Fatalf("script: %s %s", out, errOut)
 	}
 	code, _, errOut = runCLIForTest(t, []string{"script", "-c", `open("testdata/user-events-only.jfr",event="cpu")`}, nil)
-	if code == 0 || !strings.Contains(errOut, "no events found") {
+	if code == 0 || !strings.Contains(errOut, "no sample events") {
 		t.Errorf("explicit missing event: %s", errOut)
 	}
 }

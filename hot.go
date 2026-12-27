@@ -22,17 +22,24 @@ func newHotCmd(ioStreams appIO) *cobra.Command {
 			if assertBelow < 0 {
 				return fmt.Errorf("--assert-below must not be negative (got %g)", assertBelow)
 			}
-			pctx, err := preprocessProfile(ioStreams, shared.toOpts(args[0]))
+			samples, err := shared.load(ioStreams, args[0])
 			if err != nil {
 				return err
 			}
-			return cmdHot(ioStreams.out, pctx.sf, top, fqn, assertBelow)
+			if samples.empty() {
+				if assertBelow > 0 {
+					return fmt.Errorf("ASSERT FAILED: %s", samples.noSamples())
+				}
+				fmt.Fprintln(ioStreams.out, samples.noSamples())
+				return nil
+			}
+			return cmdHot(ioStreams.out, samples.stacks(), top, fqn, assertBelow)
 		},
 	}
 	shared.register(cmd)
 	cmd.Flags().IntVar(&top, "top", 10, "Limit output rows")
 	cmd.Flags().BoolVar(&fqn, "fqn", false, "Show fully-qualified names")
-	cmd.Flags().Float64Var(&assertBelow, "assert-below", 0, "Exit 1 if top method self% >= F (for CI gates)")
+	cmd.Flags().Float64Var(&assertBelow, "assert-below", 0, "Exit 1 if top method self% >= F or there are no samples (for CI gates)")
 	return cmd
 }
 
@@ -212,11 +219,6 @@ func printHotTables(w io.Writer, ranked []hotEntry, top, totalSamples int, showT
 
 func cmdHot(w io.Writer, sf *stackFile, top int, fqn bool, assertBelow float64) error {
 	ranked := computeHot(sf, fqn)
-	if len(ranked) == 0 {
-		fmt.Fprintln(w, "no samples (empty profile or all filtered out)")
-		return nil
-	}
-
 	printHotTables(w, ranked, top, sf.totalSamples, false)
 
 	if assertBelow > 0 {

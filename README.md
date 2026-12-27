@@ -53,9 +53,21 @@ explicitly to use `ap-query`.
 
 ### Input Types
 
-- `.jfr` / `.jfr.gz`: parsed as JFR binary (supports `--event cpu|wall|alloc|lock`)
-- other files: parsed as collapsed-stack text (`frames;... count`)
-- `-`: read collapsed text from stdin
+The format is detected from the content. File names don't matter and any input may be gzipped.
+
+- JFR: all commands and flags
+- pprof: no `timeline`, `--from`/`--to`, `--span` or `--during`, which need per-sample timestamps
+- collapsed-stack text: one `frame;frame count` per line, no event types
+- `-`: read pprof or collapsed text from stdin
+
+Other files are rejected. So is an `--event` that the recording doesn't contain.
+
+### Empty results and exit codes
+
+- 0: the command ran. If filters removed every sample, the output says which one:
+  `no samples: all 1980 samples removed by --thread worker`
+- 1: an error, or `hot --assert-below` failed. The assertion also fails without samples.
+- `script` exits with 1 after `fail()` and with 2 for bad flags, script errors and timeouts.
 
 ### Application events in JFR
 

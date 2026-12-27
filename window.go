@@ -9,6 +9,7 @@ type durationWindow struct {
 	fromNanos int64
 	toNanos   int64
 	specified bool
+	fromText  string // the start as the user gave it, e.g. "--from 5s"
 }
 
 func (w *durationWindow) bounds() (fromNanos, toNanos int64) {
@@ -37,6 +38,7 @@ func parseDurationWindow(fromName, fromRaw, toName, toRaw string) (durationWindo
 	w.specified = true
 
 	if fromRaw != "" {
+		w.fromText = fromName + " " + fromRaw
 		d, err := time.ParseDuration(fromRaw)
 		if err != nil {
 			return w, fmt.Errorf("invalid %s value %q: %w", fromName, fromRaw, err)

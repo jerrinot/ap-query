@@ -18,14 +18,19 @@ func newInfoCmd(ioStreams appIO) *cobra.Command {
 		Short: "One-shot triage: events, threads, hot methods, and drill-down",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			req := shared.toRequest(args[0])
+			req, err := shared.toRequest(args[0])
+			if err != nil {
+				return err
+			}
 			req.countUsers = true
 			lp, err := loadProfile(ioStreams, req)
 			if err != nil {
 				return err
 			}
-			sf := applyStackFilters(ioStreams.err, lp.samples, shared.thread, shared.noIdle).stacks()
-			reportSpanAndWindow(ioStreams.err, lp, shared.span, shared.spanMin)
+			samples := applyStackFilters(ioStreams.err, lp.samples, shared.thread, shared.noIdle, "")
+			sf := samples.stacks()
+			reportSpans(ioStreams.err, shared.span, shared.spanMin)
+			reportWindow(ioStreams.err, lp.window)
 			reportWallIdleHint(ioStreams.err, sf, lp.eventType, shared.noIdle)
 
 			var userCounts map[string]int
@@ -46,13 +51,14 @@ func newInfoCmd(ioStreams appIO) *cobra.Command {
 			cmdInfo(ioStreams.out, sf, infoOpts{
 				eventType:     lp.eventType,
 				hasMetadata:   lp.rec.hasMetadata(),
-				eventCounts:   lp.eventCounts,
+				eventCounts:   lp.rec.scopedEventCounts(),
 				userCounts:    userCounts,
 				expand:        expand,
 				topThreads:    topThreads,
 				topMethods:    topMethods,
 				spanNanos:     lp.rec.spanNanos(),
 				stacksByEvent: stacksByEvent,
+				whyEmpty:      samples.whyEmpty,
 			})
 			return nil
 		},
@@ -74,6 +80,7 @@ type infoOpts struct {
 	topMethods    int
 	spanNanos     int64
 	stacksByEvent map[string]*stackFile
+	whyEmpty      string // reason if there are no samples
 }
 
 func cmdInfo(w io.Writer, sf *stackFile, opts infoOpts) {
@@ -105,7 +112,11 @@ func cmdInfo(w io.Writer, sf *stackFile, opts infoOpts) {
 		printHotTables(w, hot, opts.topMethods, sf.totalSamples, true)
 	}
 
-	fmt.Fprintf(w, "\nTotal samples: %d\n", sf.totalSamples)
+	fmt.Fprintf(w, "\nTotal samples: %d", sf.totalSamples)
+	if opts.whyEmpty != "" {
+		fmt.Fprintf(w, " (%s)", opts.whyEmpty)
+	}
+	fmt.Fprintln(w)
 
 	// === DRILL-DOWN ===
 	if opts.expand > 0 && len(hot) > 0 {
