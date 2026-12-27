@@ -19,30 +19,20 @@ func newEventsCmd(ioStreams appIO) *cobra.Command {
 
 func cmdEvents(ioStreams appIO, path string) error {
 	ioStreams = ioStreams.withDefaults()
-	var parsed *parsedProfile
-	var err error
-	if path == "-" {
-		res, err := parseStdin(ioStreams.in, nil)
-		if err != nil {
-			return err
-		}
-		if res.parsed == nil {
-			return fmt.Errorf("events command requires a JFR or pprof file (stdin appears to be collapsed text)")
-		}
-		parsed = res.parsed
-	} else {
-		if detectFormat(path) == formatJFR {
-			parsed, err = parseJFRData(path, nil, parseOpts{countUsers: true, errOut: ioStreams.err})
-		} else {
-			parsed, err = parseStructuredProfile(path, nil, ioStreams.err)
-		}
-		if err != nil {
-			return err
-		}
-	}
-	if parsed == nil {
+	if path != "-" && detectFormat(path) == formatCollapsed {
 		return fmt.Errorf("events command requires a JFR or pprof file")
 	}
+	rec, err := loadRecording(path, ioStreams.in, loadOpts{countUsers: true, errOut: ioStreams.err})
+	if err != nil {
+		return err
+	}
+	if !rec.hasMetadata() {
+		if path == "-" {
+			return fmt.Errorf("events command requires a JFR or pprof file (stdin appears to be collapsed text)")
+		}
+		return fmt.Errorf("events command requires a JFR or pprof file")
+	}
+	parsed := rec.parsed
 	if len(parsed.eventCounts) > 0 {
 		fmt.Fprintf(ioStreams.out, "%-10s %9s\n", "EVENT", "SAMPLES")
 		total := 0

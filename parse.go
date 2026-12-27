@@ -944,40 +944,6 @@ func detectFormat(path string) profileFormat {
 	}
 }
 
-// parseStructuredProfile dispatches to the appropriate parser for JFR or pprof.
-// Returns (nil, nil) for collapsed text format.
-func parseStructuredProfile(path string, stackEvents map[string]struct{}, errOut io.Writer) (*parsedProfile, error) {
-	switch detectFormat(path) {
-	case formatJFR:
-		return parseJFRData(path, stackEvents, parseOpts{errOut: errOut})
-	case formatPprof:
-		return parsePprofData(path, stackEvents)
-	default:
-		return nil, nil
-	}
-}
-
-func openInput(path, eventType string) (sf *stackFile, hasMetadata bool, err error) {
-	if detectFormat(path) != formatCollapsed {
-		parsed, err := parseStructuredProfile(path, singleEventType(eventType), nil)
-		if err != nil {
-			return nil, true, err
-		}
-		sf = parsed.stacksByEvent[eventType]
-		if sf == nil {
-			sf = &stackFile{}
-		}
-		return sf, true, nil
-	}
-	rc, err := openReader(path)
-	if err != nil {
-		return nil, false, err
-	}
-	defer rc.Close()
-	sf, err = parseCollapsed(rc)
-	return sf, false, err
-}
-
 // stdinResult holds the result of parsing stdin with format auto-detection.
 type stdinResult struct {
 	parsed *parsedProfile // non-nil when stdin contained pprof (gzipped or raw)

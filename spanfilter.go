@@ -117,9 +117,10 @@ func (idx *spanIndex) contains(tid uint64, nanos int64) bool {
 	return i >= 0 && in.depth[i] > 0
 }
 
-// filterTimed keeps the events that fall inside a matching span on their own thread.
+// filterTimed returns a new slice containing the events that fall inside a
+// matching span on their own thread, leaving the input slice unmodified.
 func (idx *spanIndex) filterTimed(events []timedEvent) []timedEvent {
-	out := events[:0]
+	var out []timedEvent
 	for _, e := range events {
 		if idx.contains(e.tid, e.offsetNanos) {
 			out = append(out, e)

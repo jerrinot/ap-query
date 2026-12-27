@@ -85,14 +85,11 @@ func newTimelineCmd(ioStreams appIO) *cobra.Command {
 				}
 			}
 
-			opts := shared.toOpts(args[0])
-			opts.overlays = overlays
-			opts.requireJFRMsg = "timeline requires a JFR file (pprof and collapsed text lack per-sample timestamps)"
-			opts.needTimed = true
-			opts.skipStackFilters = true
-			opts.quietEventSelection = true
-			opts.quietWindow = true
-			pctx, err := preprocessProfile(ioStreams, opts)
+			req := shared.toRequest(args[0])
+			req.overlays = overlays
+			req.requireJFRMsg = "timeline requires a JFR file (pprof and collapsed text lack per-sample timestamps)"
+			req.needTimed = true
+			lp, err := loadProfile(ioStreams, req)
 			if err != nil {
 				return err
 			}
@@ -103,13 +100,13 @@ func newTimelineCmd(ioStreams appIO) *cobra.Command {
 				if slices.Contains(overlays[:i], name) {
 					return fmt.Errorf("duplicate --overlay %q", name)
 				}
-				if err := checkUserType(pctx.parsed.userCounts, name); err != nil {
+				if err := checkUserType(lp.rec.parsed.userCounts, name); err != nil {
 					return err
 				}
 			}
-			win := &durationWindow{fromNanos: pctx.fromNanos, toNanos: pctx.toNanos}
+			win := &durationWindow{fromNanos: lp.fromNanos, toNanos: lp.toNanos}
 			if compareEnabled {
-				return cmdTimelineCompare(ioStreams, pctx.parsed, timelineCompareOpts{
+				return cmdTimelineCompare(ioStreams, lp.rec.parsed, timelineCompareOpts{
 					leftEvent:  compareLeft,
 					rightEvent: compareRight,
 					buckets:    buckets,
@@ -124,8 +121,8 @@ func newTimelineCmd(ioStreams appIO) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			return cmdTimeline(ioStreams, pctx.parsed, timelineOpts{
-				eventType:  pctx.eventType,
+			return cmdTimeline(ioStreams, lp.rec.parsed, timelineOpts{
+				eventType:  lp.eventType,
 				buckets:    buckets,
 				resolution: resolution,
 				method:     method,

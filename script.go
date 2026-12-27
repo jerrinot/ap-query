@@ -225,65 +225,64 @@ func builtinOpen(th *starlark.Thread, b *starlark.Builtin, args starlark.Tuple, 
 	if !isKnownEventType(event) && format == formatCollapsed && path != "-" {
 		return nil, fmt.Errorf("open: unknown event type %q (valid: %s)", event, validEventTypesString())
 	}
-
-	openPprof := func(parsed *parsedProfile, source string) (starlark.Value, error) {
-		if start != "" || end != "" {
-			return nil, fmt.Errorf("open: start/end not supported for pprof (no per-sample timestamps)")
-		}
-		event, _ = resolveEventType(event, eventExplicit, parsed.eventCounts)
-		if err := validateOpenEvent(parsed.eventCounts, event, source); err != nil {
-			return nil, err
-		}
-		return openProfileResult(parsed, event, thread, path), nil
+	if format == formatPprof && (start != "" || end != "") {
+		return nil, fmt.Errorf("open: start/end not supported for pprof (no per-sample timestamps)")
 	}
 
-	switch format {
+	var window durationWindow
+	if format == formatJFR {
+		var err error
+		window, err = parseDurationWindow("start", start, "end", end)
+		if err != nil {
+			return nil, fmt.Errorf("open: %w", err)
+		}
+	}
+
+	lo := loadOpts{
+		events:         allEventTypes(),
+		collectTimed:   window.specified,
+		warnLargeCount: true,
+		errOut:         ioStreams.err,
+	}
+	if window.specified {
+		lo.window = &window
+	}
+	rec, err := loadRecording(path, ioStreams.in, lo)
+	if err != nil {
+		return nil, fmt.Errorf("open: %w", err)
+	}
+
+	switch rec.format {
 	case formatJFR:
-		window, err := parseDurationWindow("start", start, "end", end)
-		if err != nil {
-			return nil, fmt.Errorf("open: %w", err)
-		}
-		opts := parseOpts{
-			collectTimestamps: window.specified,
-			warnLargeCount:    true,
-			errOut:            ioStreams.err,
-		}
-		if window.specified {
-			opts.window = &window
-		}
-
-		parsed, err := parseJFRData(path, allEventTypes(), opts)
-		if err != nil {
-			return nil, fmt.Errorf("open: %w", err)
-		}
-
 		// A short recording can contain user events without a single stack
 		// sample. Keep explicit sample selection strict in this case.
-		if !eventExplicit && len(parsed.eventCounts) == 0 {
-			opts.collectUsers = true
-			opts.collectTimestamps = true
-			parsed, err = parseJFRData(path, nil, opts)
+		if !eventExplicit && len(rec.parsed.eventCounts) == 0 {
+			lo.events = nil
+			lo.collectUsers = true
+			lo.collectTimed = true
+			rec, err = loadRecording(path, ioStreams.in, lo)
 			if err != nil {
 				return nil, fmt.Errorf("open: %w", err)
 			}
 		}
-		event, _ = resolveEventType(event, eventExplicit, parsed.eventCounts)
-		if eventExplicit || len(parsed.eventCounts) > 0 || len(parsed.userCounts) == 0 {
-			if err := validateOpenEvent(parsed.eventCounts, event, path); err != nil {
+		event, _ = resolveEventType(event, eventExplicit, rec.parsed.eventCounts)
+		if eventExplicit || len(rec.parsed.eventCounts) > 0 || len(rec.parsed.userCounts) == 0 {
+			if err := validateOpenEvent(rec.parsed.eventCounts, event, path); err != nil {
 				return nil, err
 			}
 		}
-		profile := openProfileResult(parsed, event, thread, path)
+		samples := rec.sampleSet(event, window.specified).filterThread(thread)
+		profile := newStarlarkProfileFromSamples(samples, rec.parsed, event, path)
 		profile.userThread = thread
 		if window.specified {
 			scopeStart := max(window.fromNanos, 0)
-			scopeEnd := parsed.spanNanos
+			scopeEnd := rec.parsed.spanNanos
 			if window.toNanos >= 0 {
 				scopeEnd = window.toNanos
 			}
-			if parsed.spanNanos > 0 {
-				scopeStart = min(scopeStart, parsed.spanNanos)
-				scopeEnd = min(scopeEnd, parsed.spanNanos)
+			if rec.parsed.spanNanos > 0 {
+				scopeStart = min(scopeStart, rec.parsed.spanNanos)
+				scopeEnd = min(scopeEnd, rec.parsed.spanNanos)
 			}
 			scopeEnd = max(scopeEnd, scopeStart)
 			profile.setScope(scopeStart, scopeEnd-scopeStart)
@@ -291,37 +290,26 @@ func builtinOpen(th *starlark.Thread, b *starlark.Builtin, args starlark.Tuple, 
 		return profile, nil
 
 	case formatPprof:
-		parsed, err := parsePprofData(path, allEventTypes())
-		if err != nil {
-			return nil, fmt.Errorf("open: %w", err)
+		if start != "" || end != "" {
+			return nil, fmt.Errorf("open: start/end not supported for pprof (no per-sample timestamps)")
 		}
-		return openPprof(parsed, path)
+		source := path
+		if path == "-" {
+			source = "stdin"
+		}
+		event, _ = resolveEventType(event, eventExplicit, rec.parsed.eventCounts)
+		if err := validateOpenEvent(rec.parsed.eventCounts, event, source); err != nil {
+			return nil, err
+		}
+		samples := rec.sampleSet(event, false).filterThread(thread)
+		return newStarlarkProfileFromSamples(samples, rec.parsed, event, path), nil
 
 	default:
-		var sf *stackFile
-		if path == "-" {
-			res, err := parseStdin(ioStreams.in, allEventTypes())
-			if err != nil {
-				return nil, fmt.Errorf("open: %w", err)
-			}
-			if res.parsed != nil {
-				return openPprof(res.parsed, "stdin")
-			}
-			if eventExplicit && !isKnownEventType(event) {
-				return nil, fmt.Errorf("open: unknown event type %q (valid: %s)", event, validEventTypesString())
-			}
-			sf = res.sf
-		} else {
-			var err error
-			sf, _, err = openInput(path, event)
-			if err != nil {
-				return nil, fmt.Errorf("open: %w", err)
-			}
+		if path == "-" && eventExplicit && !isKnownEventType(event) {
+			return nil, fmt.Errorf("open: unknown event type %q (valid: %s)", event, validEventTypesString())
 		}
-		if thread != "" {
-			sf = sf.filterByThread(thread)
-		}
-		return newStarlarkProfile(sf, nil, event, path), nil
+		samples := rec.sampleSet(event, false).filterThread(thread)
+		return newStarlarkProfileFromSamples(samples, nil, event, path), nil
 	}
 }
 
@@ -334,17 +322,6 @@ func validateOpenEvent(eventCounts map[string]int, event, source string) error {
 		return fmt.Errorf("open: no events found in %s", source)
 	}
 	return fmt.Errorf("open: event %q not found in %s (available: %s)", event, source, strings.Join(available, ", "))
-}
-
-func openProfileResult(parsed *parsedProfile, event, thread, path string) *starlarkProfile {
-	sf := parsed.stacksByEvent[event]
-	if sf == nil {
-		sf = &stackFile{}
-	}
-	if thread != "" {
-		sf = sf.filterByThread(thread)
-	}
-	return newStarlarkProfile(sf, parsed, event, path)
 }
 
 func builtinEmit(thread *starlark.Thread, b *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
@@ -362,7 +339,7 @@ func builtinEmitAll(thread *starlark.Thread, b *starlark.Builtin, args starlark.
 	if err := starlark.UnpackPositionalArgs(b.Name(), args, kwargs, 1, &profileVal); err != nil {
 		return nil, err
 	}
-	cmdCollapse(scriptIO(thread).out, profileVal.sf)
+	cmdCollapse(scriptIO(thread).out, profileVal.stacks())
 	return starlark.None, nil
 }
 
@@ -392,7 +369,7 @@ func builtinDiff(_ *starlark.Thread, b *starlark.Builtin, args starlark.Tuple, k
 	); err != nil {
 		return nil, err
 	}
-	return &starlarkDiff{result: computeDiff(a.sf, bProf.sf, minDelta, top, fqn)}, nil
+	return &starlarkDiff{result: computeDiff(a.stacks(), bProf.stacks(), minDelta, top, fqn)}, nil
 }
 
 func builtinRound(_ *starlark.Thread, b *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {

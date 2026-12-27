@@ -76,14 +76,15 @@ func (o *userOptions) run(ioStreams appIO, path string) error {
 	if err != nil {
 		return err
 	}
-	po := parseOpts{collectUsers: true, collectSpans: sf != nil, errOut: ioStreams.err}
+	lo := loadOpts{collectUsers: true, collectSpans: sf != nil, errOut: ioStreams.err}
 	if o.name != "" {
-		po.userTypes = []string{o.name}
+		lo.userTypes = []string{o.name}
 	}
-	p, err := parseJFRData(path, nil, po)
+	rec, err := loadRecording(path, ioStreams.in, lo)
 	if err != nil {
 		return err
 	}
+	p := rec.parsed
 	if err = checkUserType(p.userCounts, o.name); err != nil {
 		return err
 	}

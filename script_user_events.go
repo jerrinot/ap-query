@@ -108,8 +108,6 @@ func (p *starlarkProfile) methodDuring(_ *starlark.Thread, b *starlark.Builtin, 
 	if err != nil {
 		return nil, err
 	}
-	// resolveTimedEvents returns a private slice, preserving the parent's
-	// samples when filtering in place and the timestamps of identical stacks.
 	events := index.filterTimed(p.resolveTimedEvents(parsed))
-	return p.cloneScopedChild(buildStackFileFromTimed(events), parsed, events, p.scopeOrigin(), p.scopeEnd(parsed.spanNanos)-p.scopeOrigin()), nil
+	return p.cloneScopedChild(newTimedSamples(events), parsed, p.scopeOrigin(), p.scopeEnd(parsed.spanNanos)-p.scopeOrigin()), nil
 }

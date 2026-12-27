@@ -18,28 +18,41 @@ func newInfoCmd(ioStreams appIO) *cobra.Command {
 		Short: "One-shot triage: events, threads, hot methods, and drill-down",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			opts := shared.toOpts(args[0])
-			opts.countUsers = true
-			opts.needCrossEvent = true
-			opts.quietEventSelection = true
-			pctx, err := preprocessProfile(ioStreams, opts)
+			req := shared.toRequest(args[0])
+			req.countUsers = true
+			lp, err := loadProfile(ioStreams, req)
 			if err != nil {
 				return err
 			}
+			sf := applyStackFilters(ioStreams.err, lp.samples, shared.thread, shared.noIdle).stacks()
+			reportSpanAndWindow(ioStreams.err, lp, shared.span, shared.spanMin)
+			reportWallIdleHint(ioStreams.err, sf, lp.eventType, shared.noIdle)
+
 			var userCounts map[string]int
-			if pctx.parsed != nil {
-				userCounts = pctx.parsed.userCounts
+			var stacksByEvent map[string]*stackFile
+			if lp.rec.parsed != nil {
+				userCounts = lp.rec.parsed.userCounts
+				if shared.thread == "" {
+					stacksByEvent = lp.rec.parsed.stacksByEvent
+					if shared.noIdle && stacksByEvent != nil {
+						filtered := make(map[string]*stackFile, len(stacksByEvent))
+						for k, v := range stacksByEvent {
+							filtered[k] = v.filterIdle()
+						}
+						stacksByEvent = filtered
+					}
+				}
 			}
-			cmdInfo(ioStreams.out, pctx.sf, infoOpts{
-				eventType:     pctx.eventType,
-				hasMetadata:   pctx.hasMetadata,
-				eventCounts:   pctx.eventCounts,
+			cmdInfo(ioStreams.out, sf, infoOpts{
+				eventType:     lp.eventType,
+				hasMetadata:   lp.rec.hasMetadata(),
+				eventCounts:   lp.eventCounts,
 				userCounts:    userCounts,
 				expand:        expand,
 				topThreads:    topThreads,
 				topMethods:    topMethods,
-				spanNanos:     pctx.spanNanos,
-				stacksByEvent: pctx.stacksByEvent,
+				spanNanos:     lp.rec.spanNanos(),
+				stacksByEvent: stacksByEvent,
 			})
 			return nil
 		},

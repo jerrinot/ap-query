@@ -65,279 +65,69 @@ type exitError struct {
 func (e *exitError) Error() string { return e.msg }
 
 // ---------------------------------------------------------------------------
-// Shared preprocessing
+// Shared preprocessing for stack commands
 // ---------------------------------------------------------------------------
 
 type profileContext struct {
-	sf            *stackFile
-	parsed        *parsedProfile // nil for collapsed input
-	hasMetadata   bool
-	eventType     string
-	eventCounts   map[string]int
-	fromNanos     int64
-	toNanos       int64
-	spanNanos     int64
-	stacksByEvent map[string]*stackFile // populated only when needCrossEvent is set
+	sf          *stackFile
+	parsed      *parsedProfile // nil for collapsed input
+	hasMetadata bool
+	eventType   string
+	eventCounts map[string]int
+	fromNanos   int64
+	toNanos     int64
+	spanNanos   int64
 }
 
 type preprocessOpts struct {
-	during              string
-	duringMin           string
-	where               []string
-	overlays            []string
-	eventFlag           string
-	thread              string
-	fromStr             string
-	toStr               string
-	noIdle              bool
-	spanTag             string // --span: keep samples inside spans whose tag matches this regex
-	spanMin             string // --span-min: ... and that lasted at least this long
-	collectSpans        bool   // the command needs parsed.spans
-	countUsers          bool   // collect user event counts (info)
-	needTimed           bool   // force per-sample timestamp collection (timeline, spans)
-	needCrossEvent      bool   // populate stacksByEvent for CPU vs WALL summary (info)
-	skipStackFilters    bool   // command filters timedEvents itself (timeline, spans)
-	quietEventSelection bool   // suppress stderr event-selection banner (info, timeline)
-	quietWindow         bool   // suppress stderr window/span banners (timeline)
-	requireJFRMsg       string // non-empty rejects non-JFR input with this error message
-	path                string
+	path      string
+	eventFlag string
+	thread    string
+	fromStr   string
+	toStr     string
+	noIdle    bool
+	spanTag   string
+	spanMin   string
+	during    string
+	duringMin string
+	where     []string
 }
 
 func preprocessProfile(ioStreams appIO, opts preprocessOpts) (*profileContext, error) {
 	ioStreams = ioStreams.withDefaults()
-	eventExplicit := opts.eventFlag != ""
-	eventType := opts.eventFlag
-	if eventType == "" {
-		eventType = "cpu"
-	}
-	if !isKnownEventType(eventType) {
-		format := detectFormat(opts.path)
-		if format == formatCollapsed && opts.path != "-" {
-			return nil, fmt.Errorf("unknown event type %q (valid: %s)", eventType, validEventTypesString())
-		}
-	}
-
-	window, err := parseDurationWindow("--from", opts.fromStr, "--to", opts.toStr)
+	lp, err := loadProfile(ioStreams, profileRequest{
+		path:      opts.path,
+		eventFlag: opts.eventFlag,
+		fromStr:   opts.fromStr,
+		toStr:     opts.toStr,
+		spanTag:   opts.spanTag,
+		spanMin:   opts.spanMin,
+		during:    opts.during,
+		duringMin: opts.duringMin,
+		where:     opts.where,
+	})
 	if err != nil {
 		return nil, err
 	}
-	fromNanos := window.fromNanos
-	toNanos := window.toNanos
-	needTimed := window.specified || opts.needTimed || opts.collectSpans
 
-	spanFilter, err := parseSpanFilter(opts.spanTag, opts.spanMin)
-	if err != nil {
-		return nil, err
-	}
-	if spanFilter != nil {
-		if detectFormat(opts.path) != formatJFR {
-			return nil, fmt.Errorf("--span/--span-min require a JFR file (spans are async-profiler JFR events)")
-		}
-		needTimed = true
-	}
-	during, err := parseDuring(opts.during, opts.duringMin, opts.where)
-	if err != nil {
-		return nil, err
-	}
-	if during != nil {
-		if detectFormat(opts.path) != formatJFR {
-			return nil, fmt.Errorf("--during requires a JFR file")
-		}
-		needTimed = true
-	}
+	samples := applyStackFilters(ioStreams.err, lp.samples, opts.thread, opts.noIdle)
+	sf := samples.stacks()
 
-	path := opts.path
-	format := detectFormat(path)
-
-	if opts.requireJFRMsg != "" && format != formatJFR {
-		return nil, errors.New(opts.requireJFRMsg)
+	if lp.rec.hasMetadata() {
+		printEventSelectionForSingle(ioStreams.err, lp.eventType, lp.eventReason, lp.eventCounts)
 	}
-
-	if needTimed && format != formatJFR {
-		fmt.Fprintln(ioStreams.err, "warning: --from/--to ignored for non-JFR input (no timestamps)")
-		needTimed = false
-		fromNanos = -1
-		toNanos = -1
-	}
-
-	var sf *stackFile
-	var parsed *parsedProfile
-	hasMetadata := false
-	var eventCounts map[string]int
-	eventReason := eventReasonUnknown
-
-	eventsToParse := allEventTypes()
-	if eventExplicit {
-		eventsToParse = singleEventType(eventType)
-	}
-
-	switch format {
-	case formatJFR:
-		po := parseOpts{
-			warnLargeCount: true,
-			spanFilter:     spanFilter,
-			collectSpans:   opts.collectSpans,
-			during:         during,
-			countUsers:     opts.countUsers,
-			userTypes:      opts.overlays,
-			errOut:         ioStreams.err,
-		}
-		if needTimed {
-			po.collectTimestamps = true
-			po.window = &durationWindow{fromNanos: fromNanos, toNanos: toNanos}
-		}
-		parsed, err = parseJFRData(path, eventsToParse, po)
-		if err != nil {
-			return nil, err
-		}
-
-		if spanFilter != nil && !parsed.spanEventSeen {
-			fmt.Fprintln(ioStreams.err, "warning: recording has no profiler.Span events (needs async-profiler 4.5+ and an instrumented application); result will be empty")
-		}
-		if fromNanos >= 0 && parsed.spanNanos > 0 && fromNanos >= parsed.spanNanos {
-			fmt.Fprintf(ioStreams.err, "warning: --from %s is beyond recording duration (%s); result will be empty\n",
-				opts.fromStr, formatDuration(parsed.spanNanos))
-			fromNanos = parsed.spanNanos
-		}
-		if toNanos >= 0 && parsed.spanNanos > 0 && toNanos > parsed.spanNanos {
-			toNanos = parsed.spanNanos
-		}
-	case formatPprof:
-		parsed, err = parsePprofData(path, eventsToParse)
-		if err != nil {
-			return nil, err
-		}
-	default:
-		if path == "-" {
-			res, err := parseStdin(ioStreams.in, eventsToParse)
-			if err != nil {
-				return nil, err
-			}
-			parsed = res.parsed
-			sf = res.sf
-		} else {
-			sf, hasMetadata, err = openInput(path, eventType)
-			if err != nil {
-				return nil, err
-			}
-		}
-	}
-
-	if parsed != nil {
-		hasMetadata = true
-		if needTimed && parsed.timedEvents != nil {
-			eventCounts = eventCountsFromTimedEvents(parsed.timedEvents)
-		} else {
-			eventCounts = parsed.eventCounts
-		}
-		eventType, eventReason = resolveEventType(eventType, eventExplicit, eventCounts)
-		sf = parsed.stacksByEvent[eventType]
-		if sf == nil {
-			sf = &stackFile{}
-		}
-	}
-
-	// Post-parse validation: reject explicitly-requested unknown events.
-	// Check unfiltered metadata counts (parsed.eventCounts) so --from/--to
-	// windows don't cause false rejections.
-	if eventExplicit && !isKnownEventType(opts.eventFlag) {
-		validationCounts := eventCounts
-		if parsed != nil {
-			validationCounts = parsed.eventCounts
-		}
-		if validationCounts == nil {
-			return nil, fmt.Errorf("unknown event type %q (valid: %s)", eventType, validEventTypesString())
-		}
-		if validationCounts[eventType] == 0 {
-			return nil, eventNotFoundError(eventType, validationCounts, "no events in file")
-		}
-	}
-
-	if opts.thread != "" && !opts.skipStackFilters {
-		totalBefore := sf.totalSamples
-		sf = sf.filterByThread(opts.thread)
-		if totalBefore > 0 {
-			fmt.Fprintf(ioStreams.err, "Thread filter: %s — %d/%d samples (%.1f%%)\n",
-				opts.thread, sf.totalSamples, totalBefore, pctOf(sf.totalSamples, totalBefore))
-		}
-	}
-
-	if opts.noIdle && !opts.skipStackFilters {
-		totalBefore := sf.totalSamples
-		sf = sf.filterIdle()
-		if totalBefore > 0 {
-			fmt.Fprintf(ioStreams.err, "Idle filter: %d/%d samples remain (%.1f%% idle removed)\n",
-				sf.totalSamples, totalBefore, pctOf(totalBefore-sf.totalSamples, totalBefore))
-		}
-	}
-
-	if hasMetadata && !opts.quietEventSelection {
-		printEventSelectionForSingle(ioStreams.err, eventType, eventReason, eventCounts)
-	}
-
-	if spanFilter != nil && !opts.quietWindow {
-		switch {
-		case opts.spanTag != "" && opts.spanMin != "":
-			fmt.Fprintf(ioStreams.err, "Spans: tag %s, at least %s\n", opts.spanTag, opts.spanMin)
-		case opts.spanTag != "":
-			fmt.Fprintf(ioStreams.err, "Spans: tag %s\n", opts.spanTag)
-		default:
-			fmt.Fprintf(ioStreams.err, "Spans: at least %s\n", opts.spanMin)
-		}
-	}
-
-	if needTimed && !opts.quietWindow {
-		if fromNanos >= 0 && toNanos >= 0 {
-			fmt.Fprintf(ioStreams.err, "Window: %s to %s\n", formatDuration(fromNanos), formatDuration(toNanos))
-		} else if fromNanos >= 0 {
-			fmt.Fprintf(ioStreams.err, "Window: %s to end\n", formatDuration(fromNanos))
-		} else if toNanos >= 0 {
-			fmt.Fprintf(ioStreams.err, "Window: start to %s\n", formatDuration(toNanos))
-		}
-	}
-
-	if eventType == "wall" && !opts.noIdle && !opts.skipStackFilters {
-		idleCount := 0
-		for i := range sf.stacks {
-			st := &sf.stacks[i]
-			if len(st.frames) > 0 && isIdleLeaf(st.frames[len(st.frames)-1]) {
-				idleCount += st.count
-			}
-		}
-		if sf.totalSamples > 0 && float64(idleCount)/float64(sf.totalSamples) > 0.5 {
-			fmt.Fprintf(ioStreams.err,
-				"Hint: %.0f%% of samples have idle leaf frames; consider --no-idle\n",
-				pctOf(idleCount, sf.totalSamples))
-		}
-	}
-
-	var stacksByEvent map[string]*stackFile
-	if opts.needCrossEvent && parsed != nil && opts.thread == "" {
-		stacksByEvent = parsed.stacksByEvent
-		if opts.noIdle && stacksByEvent != nil {
-			filtered := make(map[string]*stackFile, len(stacksByEvent))
-			for k, v := range stacksByEvent {
-				filtered[k] = v.filterIdle()
-			}
-			stacksByEvent = filtered
-		}
-	}
-
-	var spanNanos int64
-	if parsed != nil {
-		spanNanos = parsed.spanNanos
-	}
+	reportSpanAndWindow(ioStreams.err, lp, opts.spanTag, opts.spanMin)
+	reportWallIdleHint(ioStreams.err, sf, lp.eventType, opts.noIdle)
 
 	return &profileContext{
-		sf:            sf,
-		parsed:        parsed,
-		hasMetadata:   hasMetadata,
-		eventType:     eventType,
-		eventCounts:   eventCounts,
-		fromNanos:     fromNanos,
-		toNanos:       toNanos,
-		spanNanos:     spanNanos,
-		stacksByEvent: stacksByEvent,
+		sf:          sf,
+		parsed:      lp.rec.parsed,
+		hasMetadata: lp.rec.hasMetadata(),
+		eventType:   lp.eventType,
+		eventCounts: lp.eventCounts,
+		fromNanos:   lp.fromNanos,
+		toNanos:     lp.toNanos,
+		spanNanos:   lp.rec.spanNanos(),
 	}, nil
 }
 
@@ -379,8 +169,23 @@ func (s *scopeFlags) register(cmd *cobra.Command) {
 	cmd.Flags().StringVar(&s.spanMin, "span-min", "", "Match spans of at least this duration, e.g. 500ms (JFR only)")
 }
 
+func (s *sharedFlags) toRequest(path string) profileRequest {
+	return profileRequest{
+		path:      path,
+		eventFlag: s.event,
+		fromStr:   s.from,
+		toStr:     s.to,
+		spanTag:   s.span,
+		spanMin:   s.spanMin,
+		during:    s.during,
+		duringMin: s.duringMin,
+		where:     s.where,
+	}
+}
+
 func (s *sharedFlags) toOpts(path string) preprocessOpts {
 	return preprocessOpts{
+		path:      path,
 		eventFlag: s.event,
 		during:    s.during,
 		duringMin: s.duringMin,
@@ -391,7 +196,6 @@ func (s *sharedFlags) toOpts(path string) preprocessOpts {
 		noIdle:    s.noIdle,
 		spanTag:   s.span,
 		spanMin:   s.spanMin,
-		path:      path,
 	}
 }
 

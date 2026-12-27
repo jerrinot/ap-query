@@ -431,7 +431,7 @@ func TestPprofInfo(t *testing.T) {
 func TestPprofTimelineError(t *testing.T) {
 	path := pprofCPUFixture
 
-	_, err := preprocessProfile(appIO{out: io.Discard, err: io.Discard}, preprocessOpts{
+	_, err := loadProfile(discardIO(), profileRequest{
 		path:          path,
 		requireJFRMsg: "timeline requires a JFR file (pprof and collapsed text lack per-sample timestamps)",
 	})
@@ -2078,30 +2078,37 @@ func TestPprofCLIDiff(t *testing.T) {
 	}
 }
 
-// parseStructuredProfile dispatch
+// loadRecording format dispatch
 
-func TestParseStructuredProfilePprof(t *testing.T) {
+func TestLoadRecordingPprof(t *testing.T) {
 	path := pprofCPUFixture
 
-	parsed, err := parseStructuredProfile(path, nil, nil)
+	rec, err := loadRecording(path, strings.NewReader(""), loadOpts{})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if parsed == nil {
-		t.Fatal("expected non-nil parsed for pprof file")
+	if rec.format != formatPprof || !rec.hasMetadata() {
+		t.Fatalf("expected pprof recording with metadata, got format=%v hasMetadata=%v", rec.format, rec.hasMetadata())
 	}
-	if parsed.eventCounts["cpu"] == 0 {
+	if rec.parsed.eventCounts["cpu"] == 0 {
 		t.Skip("no CPU events")
 	}
 }
 
-func TestParseStructuredProfileCollapsed(t *testing.T) {
-	parsed, err := parseStructuredProfile("stacks.txt", nil, nil)
+func TestLoadRecordingCollapsed(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "stacks.txt")
+	mustNoErr(t, os.WriteFile(path, []byte("A;B 3\n"), 0644))
+
+	rec, err := loadRecording(path, strings.NewReader(""), loadOpts{})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if parsed != nil {
-		t.Error("expected nil for collapsed text path")
+	if rec.format != formatCollapsed || rec.hasMetadata() {
+		t.Errorf("expected collapsed recording without metadata, got format=%v hasMetadata=%v", rec.format, rec.hasMetadata())
+	}
+	if rec.sf == nil || rec.sf.totalSamples != 3 {
+		t.Errorf("expected 3 samples, got %+v", rec.sf)
 	}
 }
 

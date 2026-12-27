@@ -16,37 +16,44 @@ import (
 
 type starlarkProfile struct {
 	userThread  string // open(thread=...) also applies to records without a stack
-	sf          *stackFile
+	samples     *sampleSet
 	parsed      *parsedProfile
 	timedParsed *parsedProfile // lazy re-parse with timestamps
-	scope       *profileScope
+	scope       *timeScope
 	event       string
 	events      []string
 	path        string
 	stackList   *starlark.List // cached
 }
 
-type profileScope struct {
+type timeScope struct {
 	originNanos int64
 	spanNanos   int64
-	events      []timedEvent // optional event source override for temporal identity
 }
 
 func newStarlarkProfile(sf *stackFile, parsed *parsedProfile, event, path string) *starlarkProfile {
+	return newStarlarkProfileFromSamples(newAggregatedSamples(sf), parsed, event, path)
+}
+
+func newStarlarkProfileFromSamples(samples *sampleSet, parsed *parsedProfile, event, path string) *starlarkProfile {
 	var events []string
 	if parsed != nil {
 		events = sortedEventNames(parsed.eventCounts)
 	}
 	return &starlarkProfile{
-		sf:     sf,
-		parsed: parsed,
-		event:  event,
-		events: events,
-		path:   path,
+		samples: samples,
+		parsed:  parsed,
+		event:   event,
+		events:  events,
+		path:    path,
 	}
 }
 
-func cloneProfileScope(scope *profileScope) *profileScope {
+func (p *starlarkProfile) stacks() *stackFile {
+	return p.samples.stacks()
+}
+
+func cloneTimeScope(scope *timeScope) *timeScope {
 	if scope == nil {
 		return nil
 	}
@@ -54,28 +61,27 @@ func cloneProfileScope(scope *profileScope) *profileScope {
 	return &cloned
 }
 
-func (p *starlarkProfile) cloneChild(sf *stackFile, parsed *parsedProfile) *starlarkProfile {
-	child := newStarlarkProfile(sf, parsed, p.event, p.path)
+func (p *starlarkProfile) cloneChild(samples *sampleSet, parsed *parsedProfile) *starlarkProfile {
+	child := newStarlarkProfileFromSamples(samples, parsed, p.event, p.path)
 	child.userThread = p.userThread
 	child.timedParsed = p.timedParsed
-	child.scope = cloneProfileScope(p.scope)
+	child.scope = cloneTimeScope(p.scope)
 	return child
 }
 
-func (p *starlarkProfile) cloneScopedChild(sf *stackFile, parsed *parsedProfile, events []timedEvent, originNanos, spanNanos int64) *starlarkProfile {
-	child := newStarlarkProfile(sf, parsed, p.event, p.path)
+func (p *starlarkProfile) cloneScopedChild(samples *sampleSet, parsed *parsedProfile, originNanos, spanNanos int64) *starlarkProfile {
+	child := newStarlarkProfileFromSamples(samples, parsed, p.event, p.path)
 	child.userThread = p.userThread
 	child.timedParsed = p.timedParsed
-	child.scope = &profileScope{
+	child.scope = &timeScope{
 		originNanos: originNanos,
 		spanNanos:   spanNanos,
-		events:      events,
 	}
 	return child
 }
 
 func (p *starlarkProfile) setScope(originNanos, spanNanos int64) {
-	p.scope = &profileScope{
+	p.scope = &timeScope{
 		originNanos: originNanos,
 		spanNanos:   spanNanos,
 	}
@@ -106,7 +112,8 @@ func (p *starlarkProfile) effectiveDuration() float64 {
 }
 
 func (p *starlarkProfile) summaryString() string {
-	return fmt.Sprintf("%s: %d samples, %.1fs, %d stacks", p.event, p.sf.totalSamples, p.effectiveDuration(), len(p.sf.stacks))
+	sf := p.stacks()
+	return fmt.Sprintf("%s: %d samples, %.1fs, %d stacks", p.event, sf.totalSamples, p.effectiveDuration(), len(sf.stacks))
 }
 
 func (p *starlarkProfile) String() string        { return p.summaryString() }
@@ -119,9 +126,10 @@ func (p *starlarkProfile) buildStackList() *starlark.List {
 	if p.stackList != nil {
 		return p.stackList
 	}
-	elems := make([]starlark.Value, len(p.sf.stacks))
-	for i := range p.sf.stacks {
-		elems[i] = newStarlarkStack(&p.sf.stacks[i])
+	sf := p.stacks()
+	elems := make([]starlark.Value, len(sf.stacks))
+	for i := range sf.stacks {
+		elems[i] = newStarlarkStack(&sf.stacks[i])
 	}
 	list := starlark.NewList(elems)
 	list.Freeze()
@@ -134,7 +142,7 @@ func (p *starlarkProfile) Attr(name string) (starlark.Value, error) {
 	case "stacks":
 		return p.buildStackList(), nil
 	case "samples":
-		return starlark.MakeInt(p.sf.totalSamples), nil
+		return starlark.MakeInt(p.samples.totalSamples()), nil
 	case "duration":
 		return starlark.Float(p.effectiveDuration()), nil
 	case "start":
@@ -211,7 +219,7 @@ func (p *starlarkProfile) methodHot(_ *starlark.Thread, b *starlark.Builtin, arg
 	if err := starlark.UnpackArgs(b.Name(), args, kwargs, "n?", &n, "fqn?", &fqn, "sort?", &sortBy); err != nil {
 		return nil, err
 	}
-	return hotMethodList(p.sf, n, fqn, sortBy)
+	return hotMethodList(p.stacks(), n, fqn, sortBy)
 }
 
 func (p *starlarkProfile) methodThreads(_ *starlark.Thread, b *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
@@ -219,11 +227,12 @@ func (p *starlarkProfile) methodThreads(_ *starlark.Thread, b *starlark.Builtin,
 	if err := starlark.UnpackArgs(b.Name(), args, kwargs, "n?", &n); err != nil {
 		return nil, err
 	}
-	ranked, _, _ := computeThreads(p.sf)
+	sf := p.stacks()
+	ranked, _, _ := computeThreads(sf)
 	ranked = ranked[:truncate(len(ranked), n)]
 	elems := make([]starlark.Value, len(ranked))
 	for i, e := range ranked {
-		elems[i] = &starlarkThread{entry: e, totalSamples: p.sf.totalSamples}
+		elems[i] = &starlarkThread{entry: e, totalSamples: sf.totalSamples}
 	}
 	return starlark.NewList(elems), nil
 }
@@ -233,9 +242,14 @@ func (p *starlarkProfile) methodFilter(thread *starlark.Thread, b *starlark.Buil
 	if err := starlark.UnpackPositionalArgs(b.Name(), args, kwargs, 1, &fn); err != nil {
 		return nil, err
 	}
+	sf := p.stacks()
 	newSf := &stackFile{}
-	for i := range p.sf.stacks {
-		st := &p.sf.stacks[i]
+	var keptKeys map[stackKey]bool
+	if p.samples.hasTimed {
+		keptKeys = make(map[stackKey]bool)
+	}
+	for i := range sf.stacks {
+		st := &sf.stacks[i]
 		wrapped := newStarlarkStack(st)
 		result, err := starlark.Call(thread, fn, starlark.Tuple{wrapped}, nil)
 		if err != nil {
@@ -244,10 +258,25 @@ func (p *starlarkProfile) methodFilter(thread *starlark.Thread, b *starlark.Buil
 		if result.Truth() {
 			newSf.stacks = append(newSf.stacks, *st)
 			newSf.totalSamples += st.count
+			if keptKeys != nil {
+				keptKeys[stackKey{frames: buildStackKeyWithLines(st.frames, st.lines), thread: st.thread}] = true
+			}
 		}
 	}
-	child := p.cloneChild(newSf, p.parsed)
-	return child, nil
+	var samples *sampleSet
+	if p.samples.hasTimed {
+		var kept []timedEvent
+		for i := range p.samples.timed {
+			e := p.samples.timed[i]
+			if keptKeys[stackKey{frames: e.stackKey, thread: e.thread}] {
+				kept = append(kept, e)
+			}
+		}
+		samples = &sampleSet{sf: newSf, timed: kept, hasTimed: true}
+	} else {
+		samples = newAggregatedSamples(newSf)
+	}
+	return p.cloneChild(samples, p.parsed), nil
 }
 
 func (p *starlarkProfile) methodGroupBy(thread *starlark.Thread, b *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
@@ -255,9 +284,14 @@ func (p *starlarkProfile) methodGroupBy(thread *starlark.Thread, b *starlark.Bui
 	if err := starlark.UnpackPositionalArgs(b.Name(), args, kwargs, 1, &fn); err != nil {
 		return nil, err
 	}
+	sf := p.stacks()
 	groups := make(map[string]*stackFile)
-	for i := range p.sf.stacks {
-		st := &p.sf.stacks[i]
+	var groupByStack map[stackKey]string
+	if p.samples.hasTimed {
+		groupByStack = make(map[stackKey]string, len(sf.stacks))
+	}
+	for i := range sf.stacks {
+		st := &sf.stacks[i]
 		wrapped := newStarlarkStack(st)
 		result, err := starlark.Call(thread, fn, starlark.Tuple{wrapped}, nil)
 		if err != nil {
@@ -270,18 +304,36 @@ func (p *starlarkProfile) methodGroupBy(thread *starlark.Thread, b *starlark.Bui
 		if !ok {
 			return nil, fmt.Errorf("group_by: key function must return a string or None, got %s", result.Type())
 		}
-		sf := groups[key]
-		if sf == nil {
-			sf = &stackFile{}
-			groups[key] = sf
+		gsf := groups[key]
+		if gsf == nil {
+			gsf = &stackFile{}
+			groups[key] = gsf
 		}
-		sf.stacks = append(sf.stacks, *st)
-		sf.totalSamples += st.count
+		gsf.stacks = append(gsf.stacks, *st)
+		gsf.totalSamples += st.count
+		if groupByStack != nil {
+			groupByStack[stackKey{frames: buildStackKeyWithLines(st.frames, st.lines), thread: st.thread}] = key
+		}
+	}
+	var timedByGroup map[string][]timedEvent
+	if p.samples.hasTimed {
+		timedByGroup = make(map[string][]timedEvent, len(groups))
+		for i := range p.samples.timed {
+			e := p.samples.timed[i]
+			if key, ok := groupByStack[stackKey{frames: e.stackKey, thread: e.thread}]; ok {
+				timedByGroup[key] = append(timedByGroup[key], e)
+			}
+		}
 	}
 	dict := starlark.NewDict(len(groups))
-	for key, sf := range groups {
-		child := p.cloneChild(sf, p.parsed)
-		dict.SetKey(starlark.String(key), child)
+	for key, gsf := range groups {
+		var samples *sampleSet
+		if p.samples.hasTimed {
+			samples = &sampleSet{sf: gsf, timed: timedByGroup[key], hasTimed: true}
+		} else {
+			samples = newAggregatedSamples(gsf)
+		}
+		dict.SetKey(starlark.String(key), p.cloneChild(samples, p.parsed))
 	}
 	return dict, nil
 }
@@ -310,23 +362,24 @@ func (p *starlarkProfile) ensureTimedParsed(withUsers bool) (*parsedProfile, err
 	return p.timedParsed, nil
 }
 
-// resolveTimedEvents returns the timed events for this profile, respecting both
-// temporal scope (from split) and stack-set scope (from filter/group_by/thread).
+// resolveTimedEvents returns the timed events for this profile. When samples
+// already carries timed events (from open with start/end, split, during, or a
+// timeline bucket — including any subsequent filter/group_by/no_idle), those
+// exact events are returned directly. Only a lazily re-parsed non-timed profile
+// falls back to matching against its aggregated stack set.
 func (p *starlarkProfile) resolveTimedEvents(timed *parsedProfile) []timedEvent {
-	source := timed.timedEvents[p.event]
-	if p.scope != nil && p.scope.events != nil {
-		source = p.scope.events
+	if p.samples.hasTimed {
+		return p.samples.timed
 	}
-	return p.profileTimedEvents(source)
+	return matchTimedToStacks(timed.timedEvents[p.event], p.stacks())
 }
 
-// profileTimedEvents returns the subset of timed events that belong to this
-// profile's current stack set, consuming counts so that totals align with
-// p.samples.
-func (p *starlarkProfile) profileTimedEvents(all []timedEvent) []timedEvent {
-	remaining := make(map[stackKey]int, len(p.sf.stacks))
-	for i := range p.sf.stacks {
-		st := &p.sf.stacks[i]
+// matchTimedToStacks selects timed events belonging to sf's stack set for a
+// profile opened without timestamps and later upgraded via ensureTimedParsed.
+func matchTimedToStacks(all []timedEvent, sf *stackFile) []timedEvent {
+	remaining := make(map[stackKey]int, len(sf.stacks))
+	for i := range sf.stacks {
+		st := &sf.stacks[i]
 		k := stackKey{
 			frames: buildStackKeyWithLines(st.frames, st.lines),
 			thread: st.thread,
@@ -399,7 +452,7 @@ func (p *starlarkProfile) methodTimeline(_ *starlark.Thread, b *starlark.Builtin
 	}
 
 	// With no stacks, emission points alone can still populate the timeline.
-	timed, err := p.ensureTimedParsed(p.sf.totalSamples == 0)
+	timed, err := p.ensureTimedParsed(p.samples.totalSamples() == 0)
 	if err != nil {
 		return nil, fmt.Errorf("timeline: %w", err)
 	}
@@ -549,7 +602,6 @@ func (p *starlarkProfile) methodSplit(_ *starlark.Thread, b *starlark.Builtin, a
 
 	elems := make([]starlark.Value, len(segments))
 	for i, seg := range segments {
-		sf := buildStackFileFromTimed(seg)
 		segStart := p.scopeOrigin()
 		if i > 0 {
 			segStart = globalSplitNanos[i-1]
@@ -558,7 +610,7 @@ func (p *starlarkProfile) methodSplit(_ *starlark.Thread, b *starlark.Builtin, a
 		if i < n {
 			segEnd = globalSplitNanos[i]
 		}
-		elems[i] = p.cloneScopedChild(sf, timed, seg, segStart, segEnd-segStart)
+		elems[i] = p.cloneScopedChild(newTimedSamples(seg), timed, segStart, segEnd-segStart)
 	}
 	return starlark.NewList(elems), nil
 }
@@ -570,7 +622,7 @@ func (p *starlarkProfile) methodTree(_ *starlark.Thread, b *starlark.Builtin, ar
 	if err := starlark.UnpackArgs(b.Name(), args, kwargs, "method?", &method, "depth?", &depth, "min_pct?", &minPct); err != nil {
 		return nil, err
 	}
-	return starlark.String(computeTreeString(p.sf, method, depth, minPct)), nil
+	return starlark.String(computeTreeString(p.stacks(), method, depth, minPct)), nil
 }
 
 func (p *starlarkProfile) methodTrace(_ *starlark.Thread, b *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
@@ -583,7 +635,7 @@ func (p *starlarkProfile) methodTrace(_ *starlark.Thread, b *starlark.Builtin, a
 	if method == "" {
 		return nil, fmt.Errorf("trace: method must be non-empty")
 	}
-	return starlark.String(computeTraceString(p.sf, method, minPct, fqn)), nil
+	return starlark.String(computeTraceString(p.stacks(), method, minPct, fqn)), nil
 }
 
 func (p *starlarkProfile) methodCallers(_ *starlark.Thread, b *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
@@ -596,19 +648,14 @@ func (p *starlarkProfile) methodCallers(_ *starlark.Thread, b *starlark.Builtin,
 	if method == "" {
 		return nil, fmt.Errorf("callers: method must be non-empty")
 	}
-	return starlark.String(computeCallersString(p.sf, method, depth, minPct)), nil
+	return starlark.String(computeCallersString(p.stacks(), method, depth, minPct)), nil
 }
 
 func (p *starlarkProfile) methodNoIdle(_ *starlark.Thread, _ *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
 	if err := starlark.UnpackPositionalArgs("no_idle", args, kwargs, 0); err != nil {
 		return nil, err
 	}
-	newSf := p.sf.filterIdle()
-	child := p.cloneChild(newSf, p.parsed)
-	if child.scope != nil {
-		child.scope.events = filterIdleEvents(child.scope.events)
-	}
-	return child, nil
+	return p.cloneChild(p.samples.filterIdle(), p.parsed), nil
 }
 
 func (p *starlarkProfile) methodSummary(_ *starlark.Thread, b *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
@@ -642,8 +689,7 @@ func (b *starlarkBucket) buildProfile() *starlarkProfile {
 	if b.profile != nil {
 		return b.profile
 	}
-	sf := buildStackFileFromTimed(b.events)
-	child := b.parent.cloneScopedChild(sf, b.parent.parsed, b.events, b.startNanos, b.endNanos-b.startNanos)
+	child := b.parent.cloneScopedChild(newTimedSamples(b.events), b.parent.parsed, b.startNanos, b.endNanos-b.startNanos)
 	b.profile = child
 	return child
 }
@@ -678,7 +724,7 @@ func (b *starlarkBucket) methodHot(_ *starlark.Thread, bn *starlark.Builtin, arg
 	if err := starlark.UnpackArgs(bn.Name(), args, kwargs, "n?", &n, "sort?", &sortBy); err != nil {
 		return nil, err
 	}
-	return hotMethodList(b.buildProfile().sf, n, false, sortBy)
+	return hotMethodList(b.buildProfile().stacks(), n, false, sortBy)
 }
 
 // ---------------------------------------------------------------------------

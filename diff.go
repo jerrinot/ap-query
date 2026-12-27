@@ -38,52 +38,6 @@ func (s *singleAssignStringValue) Type() string {
 	return "string"
 }
 
-type diffSide struct {
-	path        string
-	parsed      *parsedProfile // non-nil for JFR/pprof
-	collapsedSF *stackFile     // non-nil for collapsed stdin
-}
-
-func parseDiffSide(ioStreams appIO, path string, eventsToParse map[string]struct{}) (diffSide, error) {
-	if path == "-" {
-		res, err := parseStdin(ioStreams.in, eventsToParse)
-		if err != nil {
-			return diffSide{}, err
-		}
-		if res.parsed != nil {
-			return diffSide{path: path, parsed: res.parsed}, nil
-		}
-		return diffSide{path: path, collapsedSF: res.sf}, nil
-	}
-	p, err := parseStructuredProfile(path, eventsToParse, ioStreams.err)
-	if err != nil {
-		return diffSide{}, err
-	}
-	return diffSide{path: path, parsed: p}, nil
-}
-
-func (s diffSide) eventCounts() map[string]int {
-	if s.parsed != nil {
-		return s.parsed.eventCounts
-	}
-	return nil
-}
-
-func (s diffSide) stackFile(eventType string) (*stackFile, error) {
-	switch {
-	case s.parsed != nil:
-		if sf := s.parsed.stacksByEvent[eventType]; sf != nil {
-			return sf, nil
-		}
-		return &stackFile{}, nil
-	case s.collapsedSF != nil:
-		return s.collapsedSF, nil
-	default:
-		sf, _, err := openInput(s.path, eventType)
-		return sf, err
-	}
-}
-
 func newDiffCmd(ioStreams appIO) *cobra.Command {
 	var event string
 	var thread string
@@ -167,17 +121,17 @@ func runTwoFileDiff(ioStreams appIO, beforePath, afterPath, event, thread string
 		eventsToParse = singleEventType(eventType)
 	}
 
-	beforeSide, err := parseDiffSide(ioStreams, beforePath, eventsToParse)
+	beforeRec, err := loadRecording(beforePath, ioStreams.in, loadOpts{events: eventsToParse, errOut: ioStreams.err})
 	if err != nil {
 		return err
 	}
-	afterSide, err := parseDiffSide(ioStreams, afterPath, eventsToParse)
+	afterRec, err := loadRecording(afterPath, ioStreams.in, loadOpts{events: eventsToParse, errOut: ioStreams.err})
 	if err != nil {
 		return err
 	}
 
-	beforeEventCounts := beforeSide.eventCounts()
-	afterEventCounts := afterSide.eventCounts()
+	beforeEventCounts := beforeRec.rawEventCounts()
+	afterEventCounts := afterRec.rawEventCounts()
 	eventType, eventReason := resolveEventTypeForDiff(eventType, eventExplicit, beforeEventCounts, afterEventCounts)
 
 	if eventExplicit && !isKnownEventType(eventType) {
@@ -187,18 +141,8 @@ func runTwoFileDiff(ioStreams appIO, beforePath, afterPath, event, thread string
 		}
 	}
 
-	before, err := beforeSide.stackFile(eventType)
-	if err != nil {
-		return err
-	}
-	after, err := afterSide.stackFile(eventType)
-	if err != nil {
-		return err
-	}
-	if thread != "" {
-		before = before.filterByThread(thread)
-		after = after.filterByThread(thread)
-	}
+	before := beforeRec.sampleSet(eventType, false).filterThread(thread).stacks()
+	after := afterRec.sampleSet(eventType, false).filterThread(thread).stacks()
 	printEventSelectionForDiff(ioStreams.err, eventType, eventReason, beforeEventCounts, afterEventCounts)
 	cmdDiff(ioStreams.out, before, after, minDelta, top, fqn)
 	return nil
@@ -243,33 +187,31 @@ func runSingleFileWindowDiff(ioStreams appIO, path string, beforeWindow, afterWi
 		maxTo = max(beforeWindow.toNanos, afterWindow.toNanos)
 	}
 
-	parsed, err := parseJFRData(path, eventsToParse, parseOpts{
-		collectTimestamps: true,
-		window:            &durationWindow{fromNanos: minFrom, toNanos: maxTo},
-		errOut:            ioStreams.err,
+	rec, err := loadRecording(path, ioStreams.in, loadOpts{
+		events:       eventsToParse,
+		collectTimed: true,
+		window:       &durationWindow{fromNanos: minFrom, toNanos: maxTo},
+		errOut:       ioStreams.err,
 	})
 	if err != nil {
 		return err
 	}
 
-	beforeTimed := filterTimedWindow(parsed.timedEvents, beforeWindow)
-	afterTimed := filterTimedWindow(parsed.timedEvents, afterWindow)
+	beforeTimed := filterTimedWindow(rec.parsed.timedEvents, beforeWindow)
+	afterTimed := filterTimedWindow(rec.parsed.timedEvents, afterWindow)
 	beforeEventCounts := eventCountsFromTimedEvents(beforeTimed)
 	afterEventCounts := eventCountsFromTimedEvents(afterTimed)
 
 	eventType, eventReason := resolveEventTypeForDiff(eventType, eventExplicit, beforeEventCounts, afterEventCounts)
 
-	if eventExplicit && !isKnownEventType(eventType) && parsed.eventCounts[eventType] == 0 {
-		return eventNotFoundError(eventType, parsed.eventCounts, "no events in file")
+	if eventExplicit {
+		if err := rec.validateExplicitEvent(eventType); err != nil {
+			return err
+		}
 	}
 
-	before := buildStackFileFromTimed(beforeTimed[eventType])
-	after := buildStackFileFromTimed(afterTimed[eventType])
-
-	if thread != "" {
-		before = before.filterByThread(thread)
-		after = after.filterByThread(thread)
-	}
+	before := newTimedSamples(beforeTimed[eventType]).filterThread(thread).stacks()
+	after := newTimedSamples(afterTimed[eventType]).filterThread(thread).stacks()
 
 	printEventSelectionForDiff(ioStreams.err, eventType, eventReason, beforeEventCounts, afterEventCounts)
 	cmdDiff(ioStreams.out, before, after, minDelta, top, fqn)

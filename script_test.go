@@ -1626,7 +1626,7 @@ func TestTimelineFilteredProfile(t *testing.T) {
 	filteredSf := makeStackFile([]stack{
 		{frames: []string{"A", "B"}, lines: []uint32{0, 0}, count: 5, thread: "worker"},
 	})
-	filtered := &starlarkProfile{sf: filteredSf, parsed: timed, timedParsed: timed, event: "cpu", path: "test.jfr"}
+	filtered := &starlarkProfile{samples: newAggregatedSamples(filteredSf), parsed: timed, timedParsed: timed, event: "cpu", path: "test.jfr"}
 
 	out := mustRunScript(t, `
 total = 0
@@ -1667,7 +1667,7 @@ func TestSplitFilteredProfile(t *testing.T) {
 	filteredSf := makeStackFile([]stack{
 		{frames: []string{"A", "B"}, lines: []uint32{0, 0}, count: 5, thread: "worker"},
 	})
-	filtered := &starlarkProfile{sf: filteredSf, parsed: timed, timedParsed: timed, event: "cpu", path: "test.jfr"}
+	filtered := &starlarkProfile{samples: newAggregatedSamples(filteredSf), parsed: timed, timedParsed: timed, event: "cpu", path: "test.jfr"}
 
 	out := mustRunScript(t, `
 parts = p.split([2.5])

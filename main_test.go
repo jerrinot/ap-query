@@ -38,6 +38,14 @@ func discardIO() appIO {
 	return appIO{in: strings.NewReader(""), out: io.Discard, err: io.Discard}
 }
 
+func openInput(path, eventType string) (*stackFile, bool, error) {
+	rec, err := loadRecording(path, strings.NewReader(""), loadOpts{events: singleEventType(eventType)})
+	if err != nil {
+		return nil, false, err
+	}
+	return rec.sampleSet(eventType, false).stacks(), rec.hasMetadata(), nil
+}
+
 func mustNoErr(t *testing.T, err error) {
 	t.Helper()
 	if err != nil {
