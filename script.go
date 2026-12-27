@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	_ "embed"
 	"errors"
 	"fmt"
@@ -21,7 +22,7 @@ func newScriptCmd(ioStreams appIO) *cobra.Command {
 		Short:              "Starlark scripting for custom analysis",
 		DisableFlagParsing: true,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			return cmdScript(ioStreams, args)
+			return cmdScript(cmd.Context(), ioStreams, args)
 		},
 	}
 }
@@ -38,7 +39,7 @@ func (e *scriptExitCode) Error() string {
 	return fmt.Sprintf("exit code %d", e.code)
 }
 
-func cmdScript(ioStreams appIO, args []string) error {
+func cmdScript(ctx context.Context, ioStreams appIO, args []string) error {
 	ioStreams = ioStreams.withDefaults()
 	for _, a := range args {
 		if a == "-h" || a == "--help" {
@@ -95,7 +96,7 @@ func cmdScript(ioStreams appIO, args []string) error {
 		return &exitError{code: 2, msg: "script command requires -c '<code>' or a script file"}
 	}
 
-	if code := runScript(ioStreams, inline, scriptFile, scriptArgs, timeout); code != 0 {
+	if code := runScriptContext(ctx, ioStreams, inline, scriptFile, scriptArgs, timeout); code != 0 {
 		return &exitError{code: code}
 	}
 	return nil
@@ -122,6 +123,10 @@ func withPredeclared(name string, value starlark.Value) extraPredeclared {
 }
 
 func runScript(ioStreams appIO, inline, scriptFile string, scriptArgs []string, timeout time.Duration, extras ...extraPredeclared) int {
+	return runScriptContext(context.Background(), ioStreams, inline, scriptFile, scriptArgs, timeout, extras...)
+}
+
+func runScriptContext(ctx context.Context, ioStreams appIO, inline, scriptFile string, scriptArgs []string, timeout time.Duration, extras ...extraPredeclared) int {
 	ioStreams = ioStreams.withDefaults()
 	fileOpts := &syntax.FileOptions{
 		Set:             true,
@@ -165,6 +170,13 @@ func runScript(ioStreams appIO, inline, scriptFile string, scriptArgs []string, 
 		thread.Cancel("script timed out")
 	})
 	defer timer.Stop()
+
+	if ctx != nil {
+		stopCancel := context.AfterFunc(ctx, func() {
+			thread.Cancel("script cancelled")
+		})
+		defer stopCancel()
+	}
 
 	var err error
 	if inline != "" {

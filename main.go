@@ -391,8 +391,11 @@ func cmdUpdate(ctx context.Context, ioStreams appIO, curVersion string, force bo
 	}
 
 	latest, err := fetchTag(ctx, "jerrinot/ap-query", 3*time.Second)
-	if err != nil || latest == "" {
-		return fmt.Errorf("could not check latest version (network error?)")
+	if err != nil {
+		return fmt.Errorf("could not check latest version: %w", err)
+	}
+	if latest == "" {
+		return fmt.Errorf("could not check latest version (empty tag)")
 	}
 
 	if strings.TrimPrefix(curVersion, "v") == strings.TrimPrefix(latest, "v") {

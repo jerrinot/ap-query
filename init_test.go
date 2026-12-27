@@ -964,3 +964,39 @@ func TestHTTPDownloadsHonorCancelledContext(t *testing.T) {
 		t.Fatal("expected error for cancelled context in downloadAndVerify")
 	}
 }
+
+func TestCmdInitWithInjectedLocatorAndFetcher(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	home := t.TempDir()
+	binDir := filepath.Join(home, ".ap-query", "bin")
+	mustNoErr(t, os.MkdirAll(binDir, 0755))
+	fakeAsprof := filepath.Join(binDir, "asprof")
+	mustNoErr(t, os.WriteFile(fakeAsprof, []byte("#!/bin/sh\n"), 0755))
+
+	loc := asprofLocator{
+		homeDir:  home,
+		lookPath: func(string) (string, error) { return "", exec.ErrNotFound },
+	}
+	out := captureAppOut(func(io appIO) {
+		mustNoErr(t, cmdInit(ctx, io, initOpts{stdout: true, locator: &loc}))
+	})
+	if !strings.Contains(out, "<!-- ap-query: asprof="+fakeAsprof+" -->") {
+		t.Errorf("expected injected asprof path in stdout skill, got:\n%s", out)
+	}
+
+	emptyLoc := asprofLocator{
+		homeDir:  t.TempDir(),
+		lookPath: func(string) (string, error) { return "", exec.ErrNotFound },
+	}
+	err := cmdInit(ctx, discardIO(), initOpts{
+		stdout:  true,
+		locator: &emptyLoc,
+		fetchTag: func(context.Context, string, time.Duration) (string, error) {
+			return "", context.Canceled
+		},
+	})
+	if err == nil || !strings.Contains(err.Error(), "cannot check latest async-profiler version") {
+		t.Fatalf("expected download error from injected fetchTag, got %v", err)
+	}
+}

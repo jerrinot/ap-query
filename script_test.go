@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"fmt"
 	"io"
 	"os"
@@ -140,6 +141,24 @@ while True:
 	}
 	if !strings.Contains(stderr, "timed out") {
 		t.Fatalf("expected timeout error, got %q", stderr)
+	}
+}
+
+func TestScriptContextCancel(t *testing.T) {
+	t.Parallel()
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	var outBuf, errBuf bytes.Buffer
+	code := runScriptContext(ctx, appIO{in: strings.NewReader(""), out: &outBuf, err: &errBuf}, `
+x = 0
+while True:
+    x += 1
+`, "", nil, 5*time.Second)
+	if code == 0 {
+		t.Fatal("expected non-zero exit code on cancelled context")
+	}
+	if !strings.Contains(errBuf.String(), "cancelled") {
+		t.Fatalf("expected cancellation message, got %q", errBuf.String())
 	}
 }
 

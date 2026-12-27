@@ -103,7 +103,7 @@ func cmdInit(ctx context.Context, ioStreams appIO, opts initOpts) error {
 		if asprofPath != "" {
 			fmt.Fprintf(ioStreams.err, "Found asprof: %s\n", asprofPath)
 		} else {
-			asprofPath, err = promptOrDownloadAsprof(ctx, ioStreams, opts.stdout, fetchTag)
+			asprofPath, err = promptOrDownloadAsprof(ctx, ioStreams, opts.stdout, loc, fetchTag)
 			if err != nil {
 				return err
 			}
@@ -125,7 +125,7 @@ func cmdInit(ctx context.Context, ioStreams appIO, opts initOpts) error {
 			return fmt.Errorf("cannot determine working directory: %w", err)
 		}
 	} else {
-		baseDir, err = os.UserHomeDir()
+		baseDir, err = loc.resolveHome()
 		if err != nil {
 			return fmt.Errorf("cannot determine home directory: %w", err)
 		}
@@ -254,7 +254,7 @@ func (l asprofLocator) searchDirs() []string {
 
 // promptOrDownloadAsprof asks the user to provide a path or download automatically.
 // In non-interactive mode (stdout), it downloads directly.
-func promptOrDownloadAsprof(ctx context.Context, ioStreams appIO, nonInteractive bool, fetchTag releaseFetcher) (string, error) {
+func promptOrDownloadAsprof(ctx context.Context, ioStreams appIO, nonInteractive bool, loc asprofLocator, fetchTag releaseFetcher) (string, error) {
 	if !nonInteractive {
 		fmt.Fprintln(ioStreams.err, "asprof not found.")
 		fmt.Fprintf(ioStreams.err, "Enter path to asprof, or press Enter to download automatically: ")
@@ -273,7 +273,7 @@ func promptOrDownloadAsprof(ctx context.Context, ioStreams appIO, nonInteractive
 		fmt.Fprintln(ioStreams.err, "asprof not found, downloading async-profiler...")
 	}
 
-	p, err := downloadAsprof(ctx, fetchTag)
+	p, err := downloadAsprof(ctx, loc, fetchTag)
 	if err != nil {
 		return "", fmt.Errorf("%w\n  install async-profiler manually and use --asprof PATH", err)
 	}
@@ -283,11 +283,11 @@ func promptOrDownloadAsprof(ctx context.Context, ioStreams appIO, nonInteractive
 
 // downloadAsprof fetches the latest async-profiler release and extracts it to ~/.ap-query/.
 // Returns the absolute path to the asprof binary.
-func downloadAsprof(ctx context.Context, fetchTag releaseFetcher) (string, error) {
+func downloadAsprof(ctx context.Context, loc asprofLocator, fetchTag releaseFetcher) (string, error) {
 	if fetchTag == nil {
 		fetchTag = fetchLatestReleaseTag
 	}
-	home, err := os.UserHomeDir()
+	home, err := loc.resolveHome()
 	if err != nil {
 		return "", fmt.Errorf("cannot determine home directory: %w", err)
 	}
