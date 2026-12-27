@@ -7,18 +7,40 @@ import (
 	"strings"
 )
 
+// treeNode is a single node in a call/caller trie.
+type treeNode struct {
+	name     string
+	samples  int
+	self     int
+	children map[string]*treeNode
+}
+
+func (n *treeNode) sortedChildren() []*treeNode {
+	if len(n.children) == 0 {
+		return nil
+	}
+	children := make([]*treeNode, 0, len(n.children))
+	for _, c := range n.children {
+		children = append(children, c)
+	}
+	sort.Slice(children, func(i, j int) bool {
+		if children[i].samples != children[j].samples {
+			return children[i].samples > children[j].samples
+		}
+		return children[i].name < children[j].name
+	})
+	return children
+}
+
 // pathTree holds path-aggregated sample counts for tree/callers/trace display.
 type pathTree struct {
-	samples      map[string]int
-	selfSamples  map[string]int
+	root         treeNode
 	matchedNames map[string]bool
 	totalSamples int
 }
 
 func newPathTree(totalSamples int) *pathTree {
 	return &pathTree{
-		samples:      make(map[string]int),
-		selfSamples:  make(map[string]int),
 		matchedNames: make(map[string]bool),
 		totalSamples: totalSamples,
 	}
@@ -28,28 +50,20 @@ func (pt *pathTree) addPath(path []string, count int) {
 	if len(path) == 0 {
 		return
 	}
-	var b strings.Builder
-	for i, seg := range path {
-		if i > 0 {
-			b.WriteByte(';')
+	cur := &pt.root
+	for _, seg := range path {
+		if cur.children == nil {
+			cur.children = make(map[string]*treeNode)
 		}
-		b.WriteString(seg)
-		pt.samples[b.String()] += count
-	}
-	pt.selfSamples[b.String()] += count
-}
-
-func (pt *pathTree) indexChildren() (roots []string, children map[string][]string) {
-	children = make(map[string][]string)
-	for key := range pt.samples {
-		if sep := strings.LastIndexByte(key, ';'); sep >= 0 {
-			parent := key[:sep]
-			children[parent] = append(children[parent], key)
-		} else {
-			roots = append(roots, key)
+		child := cur.children[seg]
+		if child == nil {
+			child = &treeNode{name: seg}
+			cur.children[seg] = child
 		}
+		child.samples += count
+		cur = child
 	}
-	return roots, children
+	cur.self += count
 }
 
 func printMatchedHeader(w io.Writer, matchedNames map[string]bool) {
@@ -104,54 +118,36 @@ func aggregatePaths(sf *stackFile, method string, extract func(frames []string, 
 // leaf nodes annotate their self-time percentage. sf is used for no-match
 // suggestions; pass nil to skip suggestions.
 func (pt *pathTree) fprintTree(w io.Writer, sf *stackFile, method string, maxDepth int, minPct float64, showSelf bool) {
-	if len(pt.samples) == 0 {
+	if len(pt.root.children) == 0 {
 		noMatchMessage(w, sf, method)
 		return
 	}
 
 	printMatchedHeader(w, pt.matchedNames)
-	sortedRoots, childrenByParent := pt.indexChildren()
-	sort.Strings(sortedRoots)
 
-	var walk func(prefix string, depth, indent int)
-	walk = func(prefix string, depth, indent int) {
-		samples := pt.samples[prefix]
-		pct := pctOf(samples, pt.totalSamples)
+	var walk func(node *treeNode, depth, indent int)
+	walk = func(node *treeNode, depth, indent int) {
+		pct := pctOf(node.samples, pt.totalSamples)
 		if pct < minPct {
 			return
 		}
-		name := prefix
-		if sep := strings.LastIndexByte(prefix, ';'); sep >= 0 {
-			name = prefix[sep+1:]
-		}
 		pad := strings.Repeat("  ", indent)
 		selfSuffix := ""
-		if showSelf {
-			if selfCt := pt.selfSamples[prefix]; selfCt > 0 {
-				selfPct := pctOf(selfCt, pt.totalSamples)
-				if selfPct >= minPct {
-					selfSuffix = fmt.Sprintf("  ← self=%.1f%%", selfPct)
-				}
+		if showSelf && node.self > 0 {
+			if selfPct := pctOf(node.self, pt.totalSamples); selfPct >= minPct {
+				selfSuffix = fmt.Sprintf("  ← self=%.1f%%", selfPct)
 			}
 		}
-		fmt.Fprintf(w, "%s[%.1f%%] %s%s\n", pad, pct, name, selfSuffix)
+		fmt.Fprintf(w, "%s[%.1f%%] %s%s\n", pad, pct, node.name, selfSuffix)
 		if depth >= maxDepth {
 			return
 		}
-		children := childrenByParent[prefix]
-		sort.Slice(children, func(i, j int) bool {
-			si, sj := pt.samples[children[i]], pt.samples[children[j]]
-			if si != sj {
-				return si > sj
-			}
-			return children[i] < children[j]
-		})
-		for _, childKey := range children {
-			walk(childKey, depth+1, indent+1)
+		for _, child := range node.sortedChildren() {
+			walk(child, depth+1, indent+1)
 		}
 	}
 
-	for _, root := range sortedRoots {
+	for _, root := range pt.root.sortedChildren() {
 		walk(root, 1, 0)
 	}
 }

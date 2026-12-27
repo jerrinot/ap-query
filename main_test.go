@@ -7287,3 +7287,45 @@ func TestUpdateAndInitReturnErrors(t *testing.T) {
 		t.Fatalf("expected error for missing --asprof, got %v", err)
 	}
 }
+
+func TestPathTreeSemicolonFrameNames(t *testing.T) {
+	// Frame names containing ';' previously corrupted semicolon-delimited path keys.
+	sf := makeStackFile([]stack{
+		{frames: []string{"Root.main", "Foo;Bar.run", "Leaf;1"}, lines: []uint32{0, 0, 0}, count: 80},
+		{frames: []string{"Root.main", "Foo;Bar.run", "Leaf;2"}, lines: []uint32{0, 0, 0}, count: 20},
+	})
+
+	treeOut := captureOut(func(w io.Writer) { cmdTree(w, sf, "", 4, 0) })
+	for _, want := range []string{"[100.0%] Root.main", "  [100.0%] Foo;Bar.run", "    [80.0%] Leaf;1", "    [20.0%] Leaf;2"} {
+		if !strings.Contains(treeOut, want) {
+			t.Errorf("tree missing %q:\n%s", want, treeOut)
+		}
+	}
+
+	callersOut := captureOut(func(w io.Writer) { cmdCallers(w, sf, "Leaf;1", 4, 0) })
+	for _, want := range []string{"[80.0%] Leaf;1", "  [80.0%] Foo;Bar.run", "    [80.0%] Root.main"} {
+		if !strings.Contains(callersOut, want) {
+			t.Errorf("callers missing %q:\n%s", want, callersOut)
+		}
+	}
+
+	traceOut := captureOut(func(w io.Writer) { cmdTrace(w, sf, "Root.main", 0, false) })
+	for _, want := range []string{"[100.0%] Root.main", "  [100.0%] Foo;Bar.run", "    [80.0%] Leaf;1  (+1 sibling, next: 20.0% Leaf;2)", "Hottest leaf: Leaf;1 (self=80.0%)"} {
+		if !strings.Contains(traceOut, want) {
+			t.Errorf("trace missing %q:\n%s", want, traceOut)
+		}
+	}
+}
+
+func TestPathTreeRootsSortedBySamples(t *testing.T) {
+	sf := makeStackFile([]stack{
+		{frames: []string{"Alpha.run"}, lines: []uint32{0}, count: 10},
+		{frames: []string{"Zeta.run"}, lines: []uint32{0}, count: 90},
+	})
+	out := captureOut(func(w io.Writer) { cmdTree(w, sf, "", 2, 0) })
+	zetaIdx := strings.Index(out, "Zeta.run")
+	alphaIdx := strings.Index(out, "Alpha.run")
+	if zetaIdx < 0 || alphaIdx < 0 || zetaIdx > alphaIdx {
+		t.Fatalf("expected hotter root Zeta.run before Alpha.run:\n%s", out)
+	}
+}

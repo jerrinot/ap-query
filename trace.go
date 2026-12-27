@@ -3,7 +3,6 @@ package main
 import (
 	"fmt"
 	"io"
-	"sort"
 	"strings"
 
 	"github.com/spf13/cobra"
@@ -62,86 +61,55 @@ func writeTrace(w io.Writer, sf *stackFile, method string, minPct float64, fqn b
 		return path
 	})
 
-	if len(pt.samples) == 0 {
+	if len(pt.root.children) == 0 {
 		noMatchMessage(w, sf, method)
 		return
 	}
 
 	printMatchedHeader(w, pt.matchedNames)
 
-	roots, childrenByParent := pt.indexChildren()
-	sort.Slice(roots, func(i, j int) bool {
-		si, sj := pt.samples[roots[i]], pt.samples[roots[j]]
-		if si != sj {
-			return si > sj
-		}
-		return roots[i] < roots[j]
-	})
-
-	for _, root := range roots {
-		ftraceHottestPath(w, pt, childrenByParent, root, minPct)
+	for _, root := range pt.root.sortedChildren() {
+		ftraceHottestPath(w, pt, root, minPct)
 	}
 }
 
-type traceChild struct {
-	key     string
-	name    string
-	samples int
-}
-
-// childrenAboveMinPct returns direct children of prefix sorted by samples
-// descending, with ties broken by name ascending.
-func childrenAboveMinPct(pt *pathTree, childrenByParent map[string][]string, prefix string, minPct float64) []traceChild {
-	var children []traceChild
-	for _, key := range childrenByParent[prefix] {
-		cnt := pt.samples[key]
-		if pctOf(cnt, pt.totalSamples) >= minPct {
-			children = append(children, traceChild{key, key[len(prefix)+1:], cnt})
+// childrenAboveMinPct returns direct children of node meeting minPct, sorted by
+// samples descending with ties broken by name ascending.
+func (pt *pathTree) childrenAboveMinPct(node *treeNode, minPct float64) []*treeNode {
+	var children []*treeNode
+	for _, child := range node.sortedChildren() {
+		if pctOf(child.samples, pt.totalSamples) >= minPct {
+			children = append(children, child)
 		}
 	}
-	sort.Slice(children, func(i, j int) bool {
-		if children[i].samples != children[j].samples {
-			return children[i].samples > children[j].samples
-		}
-		return children[i].name < children[j].name
-	})
 	return children
 }
 
 // ftraceHottestPath walks from root following the hottest child at each level.
-func ftraceHottestPath(w io.Writer, pt *pathTree, childrenByParent map[string][]string, rootKey string, minPct float64) {
-	prefix := rootKey
+func ftraceHottestPath(w io.Writer, pt *pathTree, root *treeNode, minPct float64) {
+	cur := root
 	indent := 0
 	// siblingAnnotation is computed when we pick a child, then printed
 	// on that child's line (the next iteration).
 	siblingAnnotation := ""
 
 	for {
-		samples := pt.samples[prefix]
-		pct := pctOf(samples, pt.totalSamples)
+		pct := pctOf(cur.samples, pt.totalSamples)
 		if pct < minPct {
 			break
 		}
 
-		name := prefix
-		if sep := strings.LastIndexByte(prefix, ';'); sep >= 0 {
-			name = prefix[sep+1:]
-		}
 		pad := strings.Repeat("  ", indent)
+		children := pt.childrenAboveMinPct(cur, minPct)
 
-		children := childrenAboveMinPct(pt, childrenByParent, prefix, minPct)
-		isLeaf := len(children) == 0
-
-		line := fmt.Sprintf("%s[%.1f%%] %s%s", pad, pct, name, siblingAnnotation)
-
-		if isLeaf {
-			selfCt := pt.selfSamples[prefix]
-			selfPct := pctOf(selfCt, pt.totalSamples)
-			if selfCt > 0 && selfPct >= minPct {
+		line := fmt.Sprintf("%s[%.1f%%] %s%s", pad, pct, cur.name, siblingAnnotation)
+		if len(children) == 0 {
+			selfPct := pctOf(cur.self, pt.totalSamples)
+			if cur.self > 0 && selfPct >= minPct {
 				line += fmt.Sprintf("  ← self=%.1f%%", selfPct)
 			}
 			fmt.Fprintln(w, line)
-			fmt.Fprintf(w, "Hottest leaf: %s (self=%.1f%%)\n", name, selfPct)
+			fmt.Fprintf(w, "Hottest leaf: %s (self=%.1f%%)\n", cur.name, selfPct)
 			break
 		}
 
@@ -160,7 +128,7 @@ func ftraceHottestPath(w io.Writer, pt *pathTree, childrenByParent map[string][]
 			siblingAnnotation = fmt.Sprintf("  (+%d %s, next: %.1f%% %s)", n, word, nextPct, next.name)
 		}
 
-		prefix = hottest.key
+		cur = hottest
 		indent++
 	}
 }
