@@ -10,6 +10,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"go.starlark.net/starlark"
 )
 
 const testTimeoutUnit = time.Millisecond
@@ -3760,5 +3762,43 @@ func TestCLIScriptNonPositiveTimeout(t *testing.T) {
 		if !strings.Contains(stderr, "positive") {
 			t.Errorf("--timeout %s: expected positive error, got %q", val, stderr)
 		}
+	}
+}
+
+func TestStarlarkAttrSpecConsistency(t *testing.T) {
+	sf := makeStackFile([]stack{
+		{frames: []string{"com/example/App.run"}, lines: []uint32{42}, count: 10, thread: "main"},
+	})
+	prof := newStarlarkProfile(sf, nil, "cpu", "test")
+	bucket := &starlarkBucket{bucketRange: bucketRange{startNanos: 0, endNanos: 1e9, width: 1e9}, samples: 10, parent: prof}
+	vals := []starlark.HasAttrs{
+		prof,
+		bucket,
+		newStarlarkStack(&sf.stacks[0]),
+		&starlarkFrame{raw: "com/example/App.run", line: 42},
+		&starlarkMethod{entry: hotEntry{name: "App.run", fqn: "com.example.App.run", selfCount: 10, totalCount: 10}, totalSamples: 10},
+		&starlarkThread{entry: threadEntry{name: "main", samples: 10}, totalSamples: 10},
+		&starlarkDiff{result: computeDiff(sf, sf, 0.5, 0, false)},
+		&starlarkDiffEntry{entry: diffEntry{name: "App.run", fqn: "com.example.App.run", before: 10, after: 20, delta: 10}},
+	}
+	for _, v := range vals {
+		t.Run(v.Type(), func(t *testing.T) {
+			names := v.AttrNames()
+			if len(names) == 0 {
+				t.Fatal("empty AttrNames")
+			}
+			for _, name := range names {
+				val, err := v.Attr(name)
+				if err != nil || val == nil {
+					t.Errorf("%s.Attr(%q) = (%v, %v), want non-nil value", v.Type(), name, val, err)
+				}
+			}
+			if _, err := v.Attr("__missing__"); err == nil {
+				t.Errorf("%s.Attr(__missing__) succeeded, want NoSuchAttrError", v.Type())
+			}
+			if _, err := v.Hash(); err == nil || !strings.Contains(err.Error(), "unhashable type: "+v.Type()) {
+				t.Errorf("%s.Hash() err = %v, want unhashable error", v.Type(), err)
+			}
+		})
 	}
 }

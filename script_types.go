@@ -11,10 +11,52 @@ import (
 )
 
 // ---------------------------------------------------------------------------
+// Shared Starlark value helpers
+// ---------------------------------------------------------------------------
+
+// starlarkBase provides the common Freeze and Truth methods shared by all
+// custom Starlark value types.
+type starlarkBase struct{}
+
+func (starlarkBase) Freeze()              {}
+func (starlarkBase) Truth() starlark.Bool { return starlark.True }
+
+// attrSpec binds a Starlark type's attribute getters and names in one place so
+// Attr and AttrNames can never drift.
+type attrSpec[T any] struct {
+	typeName string
+	getters  map[string]func(T) starlark.Value
+	names    []string
+}
+
+func newAttrSpec[T any](typeName string, getters map[string]func(T) starlark.Value) attrSpec[T] {
+	names := make([]string, 0, len(getters))
+	for k := range getters {
+		names = append(names, k)
+	}
+	slices.Sort(names)
+	return attrSpec[T]{typeName: typeName, getters: getters, names: names}
+}
+
+func (a attrSpec[T]) attr(recv T, name string) (starlark.Value, error) {
+	if fn, ok := a.getters[name]; ok {
+		return fn(recv), nil
+	}
+	return nil, starlark.NoSuchAttrError(fmt.Sprintf("%s has no .%s attribute", a.typeName, name))
+}
+
+func (a attrSpec[T]) attrNames() []string { return slices.Clone(a.names) }
+
+func (a attrSpec[T]) hash() (uint32, error) {
+	return 0, fmt.Errorf("unhashable type: %s", a.typeName)
+}
+
+// ---------------------------------------------------------------------------
 // starlarkProfile
 // ---------------------------------------------------------------------------
 
 type starlarkProfile struct {
+	starlarkBase
 	userThread  string // open(thread=...) also applies to records without a stack
 	samples     *sampleSet
 	parsed      *parsedProfile
@@ -116,11 +158,53 @@ func (p *starlarkProfile) summaryString() string {
 	return fmt.Sprintf("%s: %d samples, %.1fs, %d stacks", p.event, sf.totalSamples, p.effectiveDuration(), len(sf.stacks))
 }
 
+var profileAttrs = newAttrSpec("Profile", map[string]func(*starlarkProfile) starlark.Value{
+	"stacks":   func(p *starlarkProfile) starlark.Value { return p.buildStackList() },
+	"samples":  func(p *starlarkProfile) starlark.Value { return starlark.MakeInt(p.samples.totalSamples()) },
+	"duration": func(p *starlarkProfile) starlark.Value { return starlark.Float(p.effectiveDuration()) },
+	"start": func(p *starlarkProfile) starlark.Value {
+		if p.scope != nil {
+			return starlark.Float(float64(p.scope.originNanos) / 1e9)
+		}
+		return starlark.Float(0)
+	},
+	"end": func(p *starlarkProfile) starlark.Value {
+		if p.scope != nil {
+			return starlark.Float(float64(p.scope.originNanos+p.scope.spanNanos) / 1e9)
+		}
+		return starlark.Float(p.effectiveDuration())
+	},
+	"event": func(p *starlarkProfile) starlark.Value { return starlark.String(p.event) },
+	"events": func(p *starlarkProfile) starlark.Value {
+		elems := make([]starlark.Value, len(p.events))
+		for i, e := range p.events {
+			elems[i] = starlark.String(e)
+		}
+		return starlark.NewList(elems)
+	},
+	"path":        func(p *starlarkProfile) starlark.Value { return starlark.String(p.path) },
+	"hot":         func(p *starlarkProfile) starlark.Value { return starlark.NewBuiltin("hot", p.methodHot) },
+	"threads":     func(p *starlarkProfile) starlark.Value { return starlark.NewBuiltin("threads", p.methodThreads) },
+	"filter":      func(p *starlarkProfile) starlark.Value { return starlark.NewBuiltin("filter", p.methodFilter) },
+	"group_by":    func(p *starlarkProfile) starlark.Value { return starlark.NewBuiltin("group_by", p.methodGroupBy) },
+	"user_events": func(p *starlarkProfile) starlark.Value { return starlark.NewBuiltin("user_events", p.methodUserEvents) },
+	"during":      func(p *starlarkProfile) starlark.Value { return starlark.NewBuiltin("during", p.methodDuring) },
+	"timeline":    func(p *starlarkProfile) starlark.Value { return starlark.NewBuiltin("timeline", p.methodTimeline) },
+	"split":       func(p *starlarkProfile) starlark.Value { return starlark.NewBuiltin("split", p.methodSplit) },
+	"tree":        func(p *starlarkProfile) starlark.Value { return starlark.NewBuiltin("tree", p.methodTree) },
+	"trace":       func(p *starlarkProfile) starlark.Value { return starlark.NewBuiltin("trace", p.methodTrace) },
+	"callers":     func(p *starlarkProfile) starlark.Value { return starlark.NewBuiltin("callers", p.methodCallers) },
+	"no_idle":     func(p *starlarkProfile) starlark.Value { return starlark.NewBuiltin("no_idle", p.methodNoIdle) },
+	"summary":     func(p *starlarkProfile) starlark.Value { return starlark.NewBuiltin("summary", p.methodSummary) },
+})
+
 func (p *starlarkProfile) String() string        { return p.summaryString() }
-func (p *starlarkProfile) Type() string          { return "Profile" }
-func (p *starlarkProfile) Freeze()               {}
-func (p *starlarkProfile) Truth() starlark.Bool  { return starlark.True }
-func (p *starlarkProfile) Hash() (uint32, error) { return 0, fmt.Errorf("unhashable type: Profile") }
+func (p *starlarkProfile) Type() string          { return profileAttrs.typeName }
+func (p *starlarkProfile) Hash() (uint32, error) { return profileAttrs.hash() }
+func (p *starlarkProfile) Attr(name string) (starlark.Value, error) {
+	return profileAttrs.attr(p, name)
+}
+func (p *starlarkProfile) AttrNames() []string { return profileAttrs.attrNames() }
 
 func (p *starlarkProfile) buildStackList() *starlark.List {
 	if p.stackList != nil {
@@ -135,68 +219,6 @@ func (p *starlarkProfile) buildStackList() *starlark.List {
 	list.Freeze()
 	p.stackList = list
 	return list
-}
-
-func (p *starlarkProfile) Attr(name string) (starlark.Value, error) {
-	switch name {
-	case "stacks":
-		return p.buildStackList(), nil
-	case "samples":
-		return starlark.MakeInt(p.samples.totalSamples()), nil
-	case "duration":
-		return starlark.Float(p.effectiveDuration()), nil
-	case "start":
-		if p.scope != nil {
-			return starlark.Float(float64(p.scope.originNanos) / 1e9), nil
-		}
-		return starlark.Float(0), nil
-	case "end":
-		if p.scope != nil {
-			return starlark.Float(float64(p.scope.originNanos+p.scope.spanNanos) / 1e9), nil
-		}
-		return starlark.Float(p.effectiveDuration()), nil
-	case "event":
-		return starlark.String(p.event), nil
-	case "events":
-		elems := make([]starlark.Value, len(p.events))
-		for i, e := range p.events {
-			elems[i] = starlark.String(e)
-		}
-		return starlark.NewList(elems), nil
-	case "path":
-		return starlark.String(p.path), nil
-	case "hot":
-		return starlark.NewBuiltin("hot", p.methodHot), nil
-	case "threads":
-		return starlark.NewBuiltin("threads", p.methodThreads), nil
-	case "filter":
-		return starlark.NewBuiltin("filter", p.methodFilter), nil
-	case "group_by":
-		return starlark.NewBuiltin("group_by", p.methodGroupBy), nil
-	case "user_events":
-		return starlark.NewBuiltin("user_events", p.methodUserEvents), nil
-	case "during":
-		return starlark.NewBuiltin("during", p.methodDuring), nil
-	case "timeline":
-		return starlark.NewBuiltin("timeline", p.methodTimeline), nil
-	case "split":
-		return starlark.NewBuiltin("split", p.methodSplit), nil
-	case "tree":
-		return starlark.NewBuiltin("tree", p.methodTree), nil
-	case "trace":
-		return starlark.NewBuiltin("trace", p.methodTrace), nil
-	case "callers":
-		return starlark.NewBuiltin("callers", p.methodCallers), nil
-	case "no_idle":
-		return starlark.NewBuiltin("no_idle", p.methodNoIdle), nil
-	case "summary":
-		return starlark.NewBuiltin("summary", p.methodSummary), nil
-	}
-	return nil, starlark.NoSuchAttrError(fmt.Sprintf("Profile has no .%s attribute", name))
-}
-
-func (p *starlarkProfile) AttrNames() []string {
-	return []string{"stacks", "samples", "duration", "start", "end", "event", "events", "path", "hot", "threads", "filter", "group_by", "timeline", "user_events", "during", "split", "tree", "trace", "callers", "no_idle", "summary"}
 }
 
 func hotMethodList(sf *stackFile, n int, fqn bool, sortBy string) (*starlark.List, error) {
@@ -670,6 +692,7 @@ func (p *starlarkProfile) methodSummary(_ *starlark.Thread, b *starlark.Builtin,
 // ---------------------------------------------------------------------------
 
 type starlarkBucket struct {
+	starlarkBase
 	bucketRange
 	samples int
 	events  []timedEvent
@@ -677,13 +700,23 @@ type starlarkBucket struct {
 	profile *starlarkProfile // cached, lazy
 }
 
+var bucketAttrs = newAttrSpec("Bucket", map[string]func(*starlarkBucket) starlark.Value{
+	"start":   func(b *starlarkBucket) starlark.Value { return starlark.Float(float64(b.startNanos) / 1e9) },
+	"end":     func(b *starlarkBucket) starlark.Value { return starlark.Float(float64(b.endNanos) / 1e9) },
+	"samples": func(b *starlarkBucket) starlark.Value { return starlark.MakeInt(b.samples) },
+	"stacks":  func(b *starlarkBucket) starlark.Value { return b.buildProfile().buildStackList() },
+	"hot":     func(b *starlarkBucket) starlark.Value { return starlark.NewBuiltin("hot", b.methodHot) },
+	"profile": func(b *starlarkBucket) starlark.Value { return b.buildProfile() },
+	"label":   func(b *starlarkBucket) starlark.Value { return starlark.String(b.label()) },
+})
+
 func (b *starlarkBucket) String() string {
 	return fmt.Sprintf("<Bucket %.1fs-%.1fs samples=%d>", float64(b.startNanos)/1e9, float64(b.endNanos)/1e9, b.samples)
 }
-func (b *starlarkBucket) Type() string          { return "Bucket" }
-func (b *starlarkBucket) Freeze()               {}
-func (b *starlarkBucket) Truth() starlark.Bool  { return starlark.True }
-func (b *starlarkBucket) Hash() (uint32, error) { return 0, fmt.Errorf("unhashable type: Bucket") }
+func (b *starlarkBucket) Type() string                             { return bucketAttrs.typeName }
+func (b *starlarkBucket) Hash() (uint32, error)                    { return bucketAttrs.hash() }
+func (b *starlarkBucket) Attr(name string) (starlark.Value, error) { return bucketAttrs.attr(b, name) }
+func (b *starlarkBucket) AttrNames() []string                      { return bucketAttrs.attrNames() }
 
 func (b *starlarkBucket) buildProfile() *starlarkProfile {
 	if b.profile != nil {
@@ -692,30 +725,6 @@ func (b *starlarkBucket) buildProfile() *starlarkProfile {
 	child := b.parent.cloneScopedChild(newTimedSamples(b.events), b.parent.parsed, b.startNanos, b.endNanos-b.startNanos)
 	b.profile = child
 	return child
-}
-
-func (b *starlarkBucket) Attr(name string) (starlark.Value, error) {
-	switch name {
-	case "start":
-		return starlark.Float(float64(b.startNanos) / 1e9), nil
-	case "end":
-		return starlark.Float(float64(b.endNanos) / 1e9), nil
-	case "samples":
-		return starlark.MakeInt(b.samples), nil
-	case "stacks":
-		return b.buildProfile().buildStackList(), nil
-	case "hot":
-		return starlark.NewBuiltin("hot", b.methodHot), nil
-	case "profile":
-		return b.buildProfile(), nil
-	case "label":
-		return starlark.String(b.label()), nil
-	}
-	return nil, starlark.NoSuchAttrError(fmt.Sprintf("Bucket has no .%s attribute", name))
-}
-
-func (b *starlarkBucket) AttrNames() []string {
-	return []string{"start", "end", "samples", "stacks", "hot", "profile", "label"}
 }
 
 func (b *starlarkBucket) methodHot(_ *starlark.Thread, bn *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
@@ -732,6 +741,7 @@ func (b *starlarkBucket) methodHot(_ *starlark.Thread, bn *starlark.Builtin, arg
 // ---------------------------------------------------------------------------
 
 type starlarkStack struct {
+	starlarkBase
 	st        *stack
 	frameList *starlark.List // cached
 }
@@ -740,13 +750,37 @@ func newStarlarkStack(st *stack) *starlarkStack {
 	return &starlarkStack{st: st}
 }
 
+var stackAttrs = newAttrSpec("Stack", map[string]func(*starlarkStack) starlark.Value{
+	"frames":  func(s *starlarkStack) starlark.Value { return s.buildFrameList() },
+	"thread":  func(s *starlarkStack) starlark.Value { return starlark.String(s.st.thread) },
+	"samples": func(s *starlarkStack) starlark.Value { return starlark.MakeInt(s.st.count) },
+	"leaf": func(s *starlarkStack) starlark.Value {
+		if len(s.st.frames) == 0 {
+			return starlark.None
+		}
+		return s.frameAt(len(s.st.frames) - 1)
+	},
+	"root": func(s *starlarkStack) starlark.Value {
+		if len(s.st.frames) == 0 {
+			return starlark.None
+		}
+		return s.frameAt(0)
+	},
+	"depth":      func(s *starlarkStack) starlark.Value { return starlark.MakeInt(len(s.st.frames)) },
+	"has":        func(s *starlarkStack) starlark.Value { return starlark.NewBuiltin("has", s.methodHas) },
+	"has_seq":    func(s *starlarkStack) starlark.Value { return starlark.NewBuiltin("has_seq", s.methodHasSeq) },
+	"above":      func(s *starlarkStack) starlark.Value { return starlark.NewBuiltin("above", s.methodAbove) },
+	"below":      func(s *starlarkStack) starlark.Value { return starlark.NewBuiltin("below", s.methodBelow) },
+	"thread_has": func(s *starlarkStack) starlark.Value { return starlark.NewBuiltin("thread_has", s.methodThreadHas) },
+})
+
 func (s *starlarkStack) String() string {
 	return fmt.Sprintf("<Stack depth=%d samples=%d>", len(s.st.frames), s.st.count)
 }
-func (s *starlarkStack) Type() string          { return "Stack" }
-func (s *starlarkStack) Freeze()               {}
-func (s *starlarkStack) Truth() starlark.Bool  { return starlark.True }
-func (s *starlarkStack) Hash() (uint32, error) { return 0, fmt.Errorf("unhashable type: Stack") }
+func (s *starlarkStack) Type() string                             { return stackAttrs.typeName }
+func (s *starlarkStack) Hash() (uint32, error)                    { return stackAttrs.hash() }
+func (s *starlarkStack) Attr(name string) (starlark.Value, error) { return stackAttrs.attr(s, name) }
+func (s *starlarkStack) AttrNames() []string                      { return stackAttrs.attrNames() }
 
 func (s *starlarkStack) frameAt(i int) *starlarkFrame {
 	var line uint32
@@ -768,44 +802,6 @@ func (s *starlarkStack) buildFrameList() *starlark.List {
 	list.Freeze()
 	s.frameList = list
 	return list
-}
-
-func (s *starlarkStack) Attr(name string) (starlark.Value, error) {
-	switch name {
-	case "frames":
-		return s.buildFrameList(), nil
-	case "thread":
-		return starlark.String(s.st.thread), nil
-	case "samples":
-		return starlark.MakeInt(s.st.count), nil
-	case "leaf":
-		if len(s.st.frames) == 0 {
-			return starlark.None, nil
-		}
-		return s.frameAt(len(s.st.frames) - 1), nil
-	case "root":
-		if len(s.st.frames) == 0 {
-			return starlark.None, nil
-		}
-		return s.frameAt(0), nil
-	case "depth":
-		return starlark.MakeInt(len(s.st.frames)), nil
-	case "has":
-		return starlark.NewBuiltin("has", s.methodHas), nil
-	case "has_seq":
-		return starlark.NewBuiltin("has_seq", s.methodHasSeq), nil
-	case "above":
-		return starlark.NewBuiltin("above", s.methodAbove), nil
-	case "below":
-		return starlark.NewBuiltin("below", s.methodBelow), nil
-	case "thread_has":
-		return starlark.NewBuiltin("thread_has", s.methodThreadHas), nil
-	}
-	return nil, starlark.NoSuchAttrError(fmt.Sprintf("Stack has no .%s attribute", name))
-}
-
-func (s *starlarkStack) AttrNames() []string {
-	return []string{"frames", "thread", "samples", "leaf", "root", "depth", "has", "has_seq", "above", "below", "thread_has"}
 }
 
 func (s *starlarkStack) methodHas(_ *starlark.Thread, b *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
@@ -897,6 +893,7 @@ func (s *starlarkStack) methodThreadHas(_ *starlark.Thread, b *starlark.Builtin,
 // ---------------------------------------------------------------------------
 
 type starlarkFrame struct {
+	starlarkBase
 	raw    string // original frame string from JFR/collapsed
 	line   uint32
 	parsed bool
@@ -932,110 +929,78 @@ func (f *starlarkFrame) parse() {
 	}
 }
 
-func (f *starlarkFrame) String() string        { return shortName(f.raw) }
-func (f *starlarkFrame) Type() string          { return "Frame" }
-func (f *starlarkFrame) Freeze()               {}
-func (f *starlarkFrame) Truth() starlark.Bool  { return starlark.True }
-func (f *starlarkFrame) Hash() (uint32, error) { return 0, fmt.Errorf("unhashable type: Frame") }
+var frameAttrs = newAttrSpec("Frame", map[string]func(*starlarkFrame) starlark.Value{
+	"name":   func(f *starlarkFrame) starlark.Value { return starlark.String(shortName(f.raw)) },
+	"fqn":    func(f *starlarkFrame) starlark.Value { return starlark.String(strings.ReplaceAll(f.raw, "/", ".")) },
+	"pkg":    func(f *starlarkFrame) starlark.Value { f.parse(); return starlark.String(f.pkg) },
+	"cls":    func(f *starlarkFrame) starlark.Value { f.parse(); return starlark.String(f.cls) },
+	"method": func(f *starlarkFrame) starlark.Value { f.parse(); return starlark.String(f.method) },
+	"line":   func(f *starlarkFrame) starlark.Value { return starlark.MakeInt(int(f.line)) },
+})
 
-func (f *starlarkFrame) Attr(name string) (starlark.Value, error) {
-	switch name {
-	case "name":
-		return starlark.String(shortName(f.raw)), nil
-	case "fqn":
-		return starlark.String(strings.ReplaceAll(f.raw, "/", ".")), nil
-	case "pkg":
-		f.parse()
-		return starlark.String(f.pkg), nil
-	case "cls":
-		f.parse()
-		return starlark.String(f.cls), nil
-	case "method":
-		f.parse()
-		return starlark.String(f.method), nil
-	case "line":
-		return starlark.MakeInt(int(f.line)), nil
-	}
-	return nil, starlark.NoSuchAttrError(fmt.Sprintf("Frame has no .%s attribute", name))
-}
-
-func (f *starlarkFrame) AttrNames() []string {
-	return []string{"name", "fqn", "pkg", "cls", "method", "line"}
-}
+func (f *starlarkFrame) String() string                           { return shortName(f.raw) }
+func (f *starlarkFrame) Type() string                             { return frameAttrs.typeName }
+func (f *starlarkFrame) Hash() (uint32, error)                    { return frameAttrs.hash() }
+func (f *starlarkFrame) Attr(name string) (starlark.Value, error) { return frameAttrs.attr(f, name) }
+func (f *starlarkFrame) AttrNames() []string                      { return frameAttrs.attrNames() }
 
 // ---------------------------------------------------------------------------
 // starlarkMethod
 // ---------------------------------------------------------------------------
 
 type starlarkMethod struct {
+	starlarkBase
 	entry        hotEntry
 	totalSamples int
 }
 
-func (m *starlarkMethod) String() string        { return m.entry.name }
-func (m *starlarkMethod) Type() string          { return "Method" }
-func (m *starlarkMethod) Freeze()               {}
-func (m *starlarkMethod) Truth() starlark.Bool  { return starlark.True }
-func (m *starlarkMethod) Hash() (uint32, error) { return 0, fmt.Errorf("unhashable type: Method") }
+var methodAttrs = newAttrSpec("Method", map[string]func(*starlarkMethod) starlark.Value{
+	"name": func(m *starlarkMethod) starlark.Value { return starlark.String(m.entry.name) },
+	"fqn":  func(m *starlarkMethod) starlark.Value { return starlark.String(m.entry.fqn) },
+	"self": func(m *starlarkMethod) starlark.Value { return starlark.MakeInt(m.entry.selfCount) },
+	"self_pct": func(m *starlarkMethod) starlark.Value {
+		return starlark.Float(pctOf(m.entry.selfCount, m.totalSamples))
+	},
+	"total": func(m *starlarkMethod) starlark.Value { return starlark.MakeInt(m.entry.totalCount) },
+	"total_pct": func(m *starlarkMethod) starlark.Value {
+		return starlark.Float(pctOf(m.entry.totalCount, m.totalSamples))
+	},
+})
 
-func (m *starlarkMethod) Attr(name string) (starlark.Value, error) {
-	switch name {
-	case "name":
-		return starlark.String(m.entry.name), nil
-	case "fqn":
-		return starlark.String(m.entry.fqn), nil
-	case "self":
-		return starlark.MakeInt(m.entry.selfCount), nil
-	case "self_pct":
-		return starlark.Float(pctOf(m.entry.selfCount, m.totalSamples)), nil
-	case "total":
-		return starlark.MakeInt(m.entry.totalCount), nil
-	case "total_pct":
-		return starlark.Float(pctOf(m.entry.totalCount, m.totalSamples)), nil
-	}
-	return nil, starlark.NoSuchAttrError(fmt.Sprintf("Method has no .%s attribute", name))
-}
-
-func (m *starlarkMethod) AttrNames() []string {
-	return []string{"name", "fqn", "self", "self_pct", "total", "total_pct"}
-}
+func (m *starlarkMethod) String() string                           { return m.entry.name }
+func (m *starlarkMethod) Type() string                             { return methodAttrs.typeName }
+func (m *starlarkMethod) Hash() (uint32, error)                    { return methodAttrs.hash() }
+func (m *starlarkMethod) Attr(name string) (starlark.Value, error) { return methodAttrs.attr(m, name) }
+func (m *starlarkMethod) AttrNames() []string                      { return methodAttrs.attrNames() }
 
 // ---------------------------------------------------------------------------
 // starlarkThread
 // ---------------------------------------------------------------------------
 
 type starlarkThread struct {
+	starlarkBase
 	entry        threadEntry
 	totalSamples int
 }
 
-func (t *starlarkThread) String() string        { return t.entry.name }
-func (t *starlarkThread) Type() string          { return "Thread" }
-func (t *starlarkThread) Freeze()               {}
-func (t *starlarkThread) Truth() starlark.Bool  { return starlark.True }
-func (t *starlarkThread) Hash() (uint32, error) { return 0, fmt.Errorf("unhashable type: Thread") }
+var threadAttrs = newAttrSpec("Thread", map[string]func(*starlarkThread) starlark.Value{
+	"name":    func(t *starlarkThread) starlark.Value { return starlark.String(t.entry.name) },
+	"samples": func(t *starlarkThread) starlark.Value { return starlark.MakeInt(t.entry.samples) },
+	"pct":     func(t *starlarkThread) starlark.Value { return starlark.Float(pctOf(t.entry.samples, t.totalSamples)) },
+})
 
-func (t *starlarkThread) Attr(name string) (starlark.Value, error) {
-	switch name {
-	case "name":
-		return starlark.String(t.entry.name), nil
-	case "samples":
-		return starlark.MakeInt(t.entry.samples), nil
-	case "pct":
-		return starlark.Float(pctOf(t.entry.samples, t.totalSamples)), nil
-	}
-	return nil, starlark.NoSuchAttrError(fmt.Sprintf("Thread has no .%s attribute", name))
-}
-
-func (t *starlarkThread) AttrNames() []string {
-	return []string{"name", "samples", "pct"}
-}
+func (t *starlarkThread) String() string                           { return t.entry.name }
+func (t *starlarkThread) Type() string                             { return threadAttrs.typeName }
+func (t *starlarkThread) Hash() (uint32, error)                    { return threadAttrs.hash() }
+func (t *starlarkThread) Attr(name string) (starlark.Value, error) { return threadAttrs.attr(t, name) }
+func (t *starlarkThread) AttrNames() []string                      { return threadAttrs.attrNames() }
 
 // ---------------------------------------------------------------------------
 // starlarkDiff
 // ---------------------------------------------------------------------------
 
 type starlarkDiff struct {
+	starlarkBase
 	result diffResult
 }
 
@@ -1047,64 +1012,41 @@ func diffEntryList(entries []diffEntry) *starlark.List {
 	return starlark.NewList(elems)
 }
 
-func (d *starlarkDiff) String() string        { return fmt.Sprintf("<Diff entries=%d>", len(d.result.all)) }
-func (d *starlarkDiff) Type() string          { return "Diff" }
-func (d *starlarkDiff) Freeze()               {}
-func (d *starlarkDiff) Truth() starlark.Bool  { return starlark.True }
-func (d *starlarkDiff) Hash() (uint32, error) { return 0, fmt.Errorf("unhashable type: Diff") }
+var diffAttrs = newAttrSpec("Diff", map[string]func(*starlarkDiff) starlark.Value{
+	"regressions":  func(d *starlarkDiff) starlark.Value { return diffEntryList(d.result.regressions) },
+	"improvements": func(d *starlarkDiff) starlark.Value { return diffEntryList(d.result.improvements) },
+	"added":        func(d *starlarkDiff) starlark.Value { return diffEntryList(d.result.added) },
+	"removed":      func(d *starlarkDiff) starlark.Value { return diffEntryList(d.result.removed) },
+	"all":          func(d *starlarkDiff) starlark.Value { return diffEntryList(d.result.all) },
+})
 
-func (d *starlarkDiff) Attr(name string) (starlark.Value, error) {
-	switch name {
-	case "regressions":
-		return diffEntryList(d.result.regressions), nil
-	case "improvements":
-		return diffEntryList(d.result.improvements), nil
-	case "added":
-		return diffEntryList(d.result.added), nil
-	case "removed":
-		return diffEntryList(d.result.removed), nil
-	case "all":
-		return diffEntryList(d.result.all), nil
-	}
-	return nil, starlark.NoSuchAttrError(fmt.Sprintf("Diff has no .%s attribute", name))
-}
-
-func (d *starlarkDiff) AttrNames() []string {
-	return []string{"regressions", "improvements", "added", "removed", "all"}
-}
+func (d *starlarkDiff) String() string                           { return fmt.Sprintf("<Diff entries=%d>", len(d.result.all)) }
+func (d *starlarkDiff) Type() string                             { return diffAttrs.typeName }
+func (d *starlarkDiff) Hash() (uint32, error)                    { return diffAttrs.hash() }
+func (d *starlarkDiff) Attr(name string) (starlark.Value, error) { return diffAttrs.attr(d, name) }
+func (d *starlarkDiff) AttrNames() []string                      { return diffAttrs.attrNames() }
 
 // ---------------------------------------------------------------------------
 // starlarkDiffEntry
 // ---------------------------------------------------------------------------
 
 type starlarkDiffEntry struct {
+	starlarkBase
 	entry diffEntry
 }
 
-func (e *starlarkDiffEntry) String() string       { return e.entry.name }
-func (e *starlarkDiffEntry) Type() string         { return "DiffEntry" }
-func (e *starlarkDiffEntry) Freeze()              {}
-func (e *starlarkDiffEntry) Truth() starlark.Bool { return starlark.True }
-func (e *starlarkDiffEntry) Hash() (uint32, error) {
-	return 0, fmt.Errorf("unhashable type: DiffEntry")
-}
+var diffEntryAttrs = newAttrSpec("DiffEntry", map[string]func(*starlarkDiffEntry) starlark.Value{
+	"name":   func(e *starlarkDiffEntry) starlark.Value { return starlark.String(e.entry.name) },
+	"fqn":    func(e *starlarkDiffEntry) starlark.Value { return starlark.String(e.entry.fqn) },
+	"before": func(e *starlarkDiffEntry) starlark.Value { return starlark.Float(e.entry.before) },
+	"after":  func(e *starlarkDiffEntry) starlark.Value { return starlark.Float(e.entry.after) },
+	"delta":  func(e *starlarkDiffEntry) starlark.Value { return starlark.Float(e.entry.delta) },
+})
 
+func (e *starlarkDiffEntry) String() string        { return e.entry.name }
+func (e *starlarkDiffEntry) Type() string          { return diffEntryAttrs.typeName }
+func (e *starlarkDiffEntry) Hash() (uint32, error) { return diffEntryAttrs.hash() }
 func (e *starlarkDiffEntry) Attr(name string) (starlark.Value, error) {
-	switch name {
-	case "name":
-		return starlark.String(e.entry.name), nil
-	case "fqn":
-		return starlark.String(e.entry.fqn), nil
-	case "before":
-		return starlark.Float(e.entry.before), nil
-	case "after":
-		return starlark.Float(e.entry.after), nil
-	case "delta":
-		return starlark.Float(e.entry.delta), nil
-	}
-	return nil, starlark.NoSuchAttrError(fmt.Sprintf("DiffEntry has no .%s attribute", name))
+	return diffEntryAttrs.attr(e, name)
 }
-
-func (e *starlarkDiffEntry) AttrNames() []string {
-	return []string{"name", "fqn", "before", "after", "delta"}
-}
+func (e *starlarkDiffEntry) AttrNames() []string { return diffEntryAttrs.attrNames() }
