@@ -139,16 +139,15 @@ func TestSamplesInSpansIgnoresZeroDuration(t *testing.T) {
 func TestSpanTicksToNanos(t *testing.T) {
 	const tps = 3_000_000_000 // TSC-like frequency that does not divide 1e9
 	const hdrNanos = 10_000_000_000
-	// span started 1s before this chunk's first tick: the unsigned delta would wrap
-	got := spanTicksToNanos(2_000_000_000, 5_000_000_000, hdrNanos, 0, tps)
+	// span started 1s before this chunk's first tick: signed delta must not wrap
+	got := ticksToNanos(2_000_000_000, 5_000_000_000, hdrNanos, 0, tps)
 	if got != hdrNanos-1_000_000_000 {
 		t.Errorf("start before chunk: got %d, want %d", got, hdrNanos-1_000_000_000)
 	}
-	// same inputs as ticksToNanos when the span starts inside the chunk
-	if got, want := spanTicksToNanos(5_000_000_001, 5_000_000_000, hdrNanos, 0, tps), ticksToNanos(5_000_000_001, 5_000_000_000, hdrNanos, 0, tps); got != want {
-		t.Errorf("start inside chunk: got %d, want %d", got, want)
+	if got := ticksToNanos(5_000_000_003, 5_000_000_000, hdrNanos, 0, tps); got != hdrNanos+1 {
+		t.Errorf("start inside chunk: got %d, want %d", got, hdrNanos+1)
 	}
-	if got := spanTicksToNanos(1, 2, hdrNanos, 0, 0); got != 0 {
+	if got := ticksToNanos(1, 2, hdrNanos, 0, 0); got != 0 {
 		t.Errorf("zero frequency = %d", got)
 	}
 }

@@ -16,7 +16,7 @@ func newThreadsCmd() *cobra.Command {
 		Short: "Thread sample distribution",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			pctx, err := preprocessProfile(shared.toOpts(args[0], "threads"))
+			pctx, err := preprocessProfile(shared.toOpts(args[0]))
 			if err != nil {
 				return err
 			}
@@ -54,7 +54,12 @@ func computeThreads(sf *stackFile) (ranked []threadEntry, noThread int, hasThrea
 	for name, cnt := range threadCounts {
 		ranked = append(ranked, threadEntry{name, cnt})
 	}
-	sort.Slice(ranked, func(i, j int) bool { return ranked[i].samples > ranked[j].samples })
+	sort.Slice(ranked, func(i, j int) bool {
+		if ranked[i].samples != ranked[j].samples {
+			return ranked[i].samples > ranked[j].samples
+		}
+		return ranked[i].name < ranked[j].name
+	})
 	return
 }
 
@@ -104,18 +109,6 @@ func threadGroupName(name string) string {
 		return name
 	}
 	return string(buf)
-}
-
-func isAllDigits(s string) bool {
-	if s == "" {
-		return false
-	}
-	for i := 0; i < len(s); i++ {
-		if s[i] < '0' || s[i] > '9' {
-			return false
-		}
-	}
-	return true
 }
 
 // trimTrailingDigits removes trailing digits from s if the remaining prefix
@@ -189,7 +182,12 @@ func groupThreadsWith(entries []threadEntry, assignments map[string]string) []th
 	for name, a := range m {
 		groups = append(groups, threadGroupEntry{name, a.threads, a.samples})
 	}
-	sort.Slice(groups, func(i, j int) bool { return groups[i].samples > groups[j].samples })
+	sort.Slice(groups, func(i, j int) bool {
+		if groups[i].samples != groups[j].samples {
+			return groups[i].samples > groups[j].samples
+		}
+		return groups[i].name < groups[j].name
+	})
 	return groups
 }
 
@@ -215,25 +213,16 @@ func cmdThreads(sf *stackFile, top int, group bool) {
 			if g.threads > 1 {
 				label = fmt.Sprintf("%s (%d threads)", g.name, g.threads)
 			}
-			pct := pctOf(g.samples, sf.totalSamples)
-			fmt.Printf("%-30s %9d %6.1f%%\n", label, g.samples, pct)
+			fmt.Printf("%-30s %9d %6.1f%%\n", label, g.samples, pctOf(g.samples, sf.totalSamples))
 		}
-		if noThread > 0 {
-			pct := pctOf(noThread, sf.totalSamples)
-			fmt.Printf("%-30s %9d %6.1f%%\n", "(no thread info)", noThread, pct)
+	} else {
+		ranked = ranked[:truncate(len(ranked), top)]
+		fmt.Printf("%-30s %9s %7s\n", "THREAD", "SAMPLES", "PCT")
+		for _, e := range ranked {
+			fmt.Printf("%-30s %9d %6.1f%%\n", e.name, e.samples, pctOf(e.samples, sf.totalSamples))
 		}
-		return
-	}
-
-	ranked = ranked[:truncate(len(ranked), top)]
-
-	fmt.Printf("%-30s %9s %7s\n", "THREAD", "SAMPLES", "PCT")
-	for _, e := range ranked {
-		pct := pctOf(e.samples, sf.totalSamples)
-		fmt.Printf("%-30s %9d %6.1f%%\n", e.name, e.samples, pct)
 	}
 	if noThread > 0 {
-		pct := pctOf(noThread, sf.totalSamples)
-		fmt.Printf("%-30s %9d %6.1f%%\n", "(no thread info)", noThread, pct)
+		fmt.Printf("%-30s %9d %6.1f%%\n", "(no thread info)", noThread, pctOf(noThread, sf.totalSamples))
 	}
 }

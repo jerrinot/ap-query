@@ -14,7 +14,7 @@ func newCollapseCmd() *cobra.Command {
 		Short: "Emit collapsed-stack text (useful for piping JFR output)",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			pctx, err := preprocessProfile(shared.toOpts(args[0], "collapse"))
+			pctx, err := preprocessProfile(shared.toOpts(args[0]))
 			if err != nil {
 				return err
 			}

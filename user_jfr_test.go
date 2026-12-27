@@ -41,7 +41,7 @@ func TestUserEventSelection(t *testing.T) {
 	}{
 		{parseOpts{userTypes: []string{"demo.write"}}, 3, false},
 		{parseOpts{collectUsers: true, userTypes: []string{"demo.write"}}, 3, true},
-		{parseOpts{userTypes: []string{"demo.split"}, during: &userFilter{name: "demo.write"}, fromNanos: -1, toNanos: -1}, 1, false},
+		{parseOpts{userTypes: []string{"demo.split"}, during: &userFilter{name: "demo.write"}}, 1, false},
 	} {
 		p, err := parseJFRData(userFixture, singleEventType("cpu"), tc.opt)
 		if err != nil {

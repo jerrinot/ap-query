@@ -223,3 +223,22 @@ func commonEventCounts(a, b map[string]int) map[string]int {
 	}
 	return out
 }
+
+func sortedEventNames(counts map[string]int) []string {
+	names := make([]string, 0, len(counts))
+	for name, n := range counts {
+		if n > 0 {
+			names = append(names, name)
+		}
+	}
+	sort.Strings(names)
+	return names
+}
+
+func eventNotFoundError(eventType string, counts map[string]int, emptyReason string) error {
+	available := sortedEventNames(counts)
+	if len(available) == 0 {
+		return fmt.Errorf("event %q not found (%s)", eventType, emptyReason)
+	}
+	return fmt.Errorf("event %q not found (available: %s)", eventType, strings.Join(available, ", "))
+}

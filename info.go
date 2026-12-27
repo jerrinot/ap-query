@@ -17,27 +17,29 @@ func newInfoCmd() *cobra.Command {
 		Short: "One-shot triage: events, threads, hot methods, and drill-down",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			pctx, err := preprocessProfile(shared.toOpts(args[0], "info"))
+			opts := shared.toOpts(args[0])
+			opts.countUsers = true
+			opts.needCrossEvent = true
+			opts.quietEventSelection = true
+			pctx, err := preprocessProfile(opts)
 			if err != nil {
 				return err
+			}
+			var userCounts map[string]int
+			if pctx.parsed != nil {
+				userCounts = pctx.parsed.userCounts
 			}
 			cmdInfo(pctx.sf, infoOpts{
 				eventType:     pctx.eventType,
 				hasMetadata:   pctx.hasMetadata,
 				eventCounts:   pctx.eventCounts,
+				userCounts:    userCounts,
 				expand:        expand,
 				topThreads:    topThreads,
 				topMethods:    topMethods,
 				spanNanos:     pctx.spanNanos,
 				stacksByEvent: pctx.stacksByEvent,
 			})
-			if pctx.parsed != nil && len(pctx.parsed.userCounts) > 0 {
-				var names []string
-				for _, e := range sortEventCounts(pctx.parsed.userCounts) {
-					names = append(names, fmt.Sprintf("%s (%d)", displayUserText(e.name), e.samples))
-				}
-				fmt.Printf("\nUser events: %s\n", strings.Join(names, ", "))
-			}
 			return nil
 		},
 	}
@@ -52,6 +54,7 @@ type infoOpts struct {
 	eventType     string
 	hasMetadata   bool
 	eventCounts   map[string]int
+	userCounts    map[string]int
 	expand        int
 	topThreads    int
 	topMethods    int
@@ -121,6 +124,14 @@ func cmdInfo(sf *stackFile, opts infoOpts) {
 			fmt.Printf("\nAlso available: %s\n", strings.Join(others, ", "))
 		}
 	}
+
+	if len(opts.userCounts) > 0 {
+		names := make([]string, 0, len(opts.userCounts))
+		for _, e := range sortEventCounts(opts.userCounts) {
+			names = append(names, fmt.Sprintf("%s (%d)", displayUserText(e.name), e.samples))
+		}
+		fmt.Printf("\nUser events: %s\n", strings.Join(names, ", "))
+	}
 }
 
 func printCrossEventSummary(stacksByEvent map[string]*stackFile, topGroups int) {
@@ -171,11 +182,7 @@ func printCrossEventSummary(stacksByEvent map[string]*stackFile, topGroups int) 
 		wg := wallMap[cg.name]
 		cp := pctOf(cg.samples, cpuSF.totalSamples)
 		wp := pctOf(wg.samples, wallSF.totalSamples)
-		threads := cg.threads
-		if wg.threads > threads {
-			threads = wg.threads
-		}
-		rows = append(rows, row{cg.name, threads, cp, wp})
+		rows = append(rows, row{cg.name, max(cg.threads, wg.threads), cp, wp})
 	}
 	// Wall-only groups (not seen in CPU).
 	for _, wg := range wallGroups {

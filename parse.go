@@ -153,7 +153,7 @@ func readJFRBytes(path string) ([]byte, error) {
 	}
 	defer f.Close()
 
-	if strings.HasSuffix(path, ".gz") {
+	if strings.HasSuffix(strings.ToLower(path), ".gz") {
 		gr, err := gzip.NewReader(f)
 		if err != nil {
 			return nil, fmt.Errorf("gzip: %w", err)
@@ -221,11 +221,10 @@ type parseOpts struct {
 	collectUsers      bool     // retain payloads, otherwise userTypes only requests timestamps
 	userTypes         []string // limit retained records to these types when set
 	collectTimestamps bool
-	fromNanos         int64       // -1 = no filter
-	toNanos           int64       // -1 = no filter
-	warnLargeCount    bool        // when true, warn if >10M events
-	collectSpans      bool        // collect profiler.Span events into parsedProfile.spans
-	spanFilter        *spanFilter // when set, keep only samples inside matching spans (implies collectTimestamps)
+	window            *durationWindow // nil = no time filter
+	warnLargeCount    bool            // when true, warn if >10M events
+	collectSpans      bool            // collect profiler.Span events into parsedProfile.spans
+	spanFilter        *spanFilter     // when set, keep only samples inside matching spans (implies collectTimestamps)
 }
 
 type parsedProfile struct {
@@ -356,17 +355,19 @@ func singleEventType(eventType string) map[string]struct{} {
 }
 
 // ticksToNanos converts a tick-based StartTime to nanosecond offset from originNanos.
-// Overflow-safe: uses quotient/remainder to avoid intermediate overflow.
+// Uses signed two's-complement delta so events written after a chunk rotation
+// (whose start precedes the chunk header's StartTicks) produce accurate offsets,
+// and quotient/remainder to avoid intermediate overflow.
 func ticksToNanos(startTicks, hdrStartTicks, hdrStartNanos, originNanos, tps uint64) int64 {
 	if tps == 0 {
 		return 0
 	}
-	delta := startTicks - hdrStartTicks
-	sec := delta / tps
-	rem := delta % tps
+	delta := int64(startTicks - hdrStartTicks)
+	sec := delta / int64(tps)
+	rem := delta % int64(tps)
 	return int64(hdrStartNanos-originNanos) +
-		int64(sec)*1_000_000_000 +
-		int64(rem)*1_000_000_000/int64(tps)
+		sec*1_000_000_000 +
+		rem*1_000_000_000/int64(tps)
 }
 
 const jfrChunkHeaderSize = 68
@@ -420,6 +421,14 @@ func scanChunkHeaders(buf []byte) (originNanos int64, spanNanos int64, err error
 	return originNanos, spanNanos, nil
 }
 
+func addAggSample(agg map[stackKey]*aggValue, key stackKey, frames []string, lines []uint32, weight int) {
+	if v, ok := agg[key]; ok {
+		v.count += weight
+	} else {
+		agg[key] = &aggValue{frames: frames, lines: lines, count: weight}
+	}
+}
+
 func appendJFRStackSample(p *parser.Parser, stackCache map[types.StackTraceRef]*cachedStackTrace, agg map[stackKey]*aggValue, stRef types.StackTraceRef, thRef types.ThreadRef, weight int) {
 	cached := resolveStackTraceCached(p, stackCache, stRef)
 	if len(cached.frames) == 0 {
@@ -427,12 +436,7 @@ func appendJFRStackSample(p *parser.Parser, stackCache map[types.StackTraceRef]*
 	}
 
 	thread := resolveThread(p, thRef)
-	key := stackKey{frames: cached.key, thread: thread}
-	if v, ok := agg[key]; ok {
-		v.count += weight
-	} else {
-		agg[key] = &aggValue{frames: cached.frames, lines: cached.lines, count: weight}
-	}
+	addAggSample(agg, stackKey{frames: cached.key, thread: thread}, cached.frames, cached.lines, weight)
 }
 
 func buildStackFile(agg map[stackKey]*aggValue) *stackFile {
@@ -453,12 +457,7 @@ func buildStackFileFromTimed(events []timedEvent) *stackFile {
 	agg := make(map[stackKey]*aggValue)
 	for i := range events {
 		e := &events[i]
-		key := stackKey{frames: e.stackKey, thread: e.thread}
-		if v, ok := agg[key]; ok {
-			v.count += e.weight
-		} else {
-			agg[key] = &aggValue{frames: e.frames, lines: e.lines, count: e.weight}
-		}
+		addAggSample(agg, stackKey{frames: e.stackKey, thread: e.thread}, e.frames, e.lines, e.weight)
 	}
 	return buildStackFile(agg)
 }
@@ -588,7 +587,7 @@ func parseJFRData(path string, stackEvents map[string]struct{}, opts parseOpts) 
 			if collectSpans {
 				hdr := p.ChunkHeader()
 				spans = append(spans, spanEvent{
-					offsetNanos:   spanTicksToNanos(p.Span.StartTime, hdr.StartTicks, hdr.StartNanos, uint64(originNanos), hdr.TicksPerSecond),
+					offsetNanos:   ticksToNanos(p.Span.StartTime, hdr.StartTicks, hdr.StartNanos, uint64(originNanos), hdr.TicksPerSecond),
 					durationNanos: ticksDurationToNanos(p.Span.Duration, hdr.TicksPerSecond),
 					tid:           uint64(p.Span.EventThread),
 					thread:        resolveThread(p, p.Span.EventThread),
@@ -612,11 +611,7 @@ func parseJFRData(path string, stackEvents map[string]struct{}, opts parseOpts) 
 			hdr := p.ChunkHeader()
 			offsetNanos := ticksToNanos(info.startTicks, hdr.StartTicks, hdr.StartNanos, uint64(originNanos), hdr.TicksPerSecond)
 
-			// Time-range filtering: skip events outside the window.
-			if opts.fromNanos >= 0 && offsetNanos < opts.fromNanos {
-				continue
-			}
-			if opts.toNanos >= 0 && offsetNanos >= opts.toNanos {
+			if !opts.window.contains(offsetNanos) {
 				continue
 			}
 
@@ -722,21 +717,6 @@ func resolveString(p *parser.Parser, ref types.StringRef) string {
 	return p.Strings.String[idx].String
 }
 
-// spanTicksToNanos is ticksToNanos for events whose start may precede the chunk they are
-// written in. A span is written when it ends, so one that straddles a chunk rotation starts
-// before the header StartTicks of its chunk; the unsigned delta in ticksToNanos would wrap.
-func spanTicksToNanos(startTicks, hdrStartTicks, hdrStartNanos, originNanos, tps uint64) int64 {
-	if tps == 0 {
-		return 0
-	}
-	delta := int64(startTicks - hdrStartTicks) // two's complement: negative when the span started earlier
-	sec := delta / int64(tps)
-	rem := delta % int64(tps)
-	return int64(hdrStartNanos-originNanos) +
-		sec*1_000_000_000 +
-		rem*1_000_000_000/int64(tps)
-}
-
 // ticksDurationToNanos converts a tick count of the recording clock to nanoseconds.
 func ticksDurationToNanos(ticks, tps uint64) int64 {
 	if tps == 0 {
@@ -763,6 +743,36 @@ func filterIdleEvents(events []timedEvent) []timedEvent {
 	return out
 }
 
+// filterEventsByThread keeps events of threads whose name contains thread,
+// matching stackFile.filterByThread semantics.
+func filterEventsByThread(events []timedEvent, thread string) []timedEvent {
+	var out []timedEvent
+	for i := range events {
+		if strings.Contains(events[i].thread, thread) {
+			out = append(out, events[i])
+		}
+	}
+	return out
+}
+
+func sumEventWeights(events []timedEvent) int {
+	total := 0
+	for i := range events {
+		total += events[i].weight
+	}
+	return total
+}
+
+func eventCountsFromTimedEvents(timedByEvent map[string][]timedEvent) map[string]int {
+	counts := make(map[string]int)
+	for eventType, events := range timedByEvent {
+		if total := sumEventWeights(events); total > 0 {
+			counts[eventType] = total
+		}
+	}
+	return counts
+}
+
 // ---------------------------------------------------------------------------
 // Collapsed-stack text → stackFile
 // ---------------------------------------------------------------------------
@@ -773,7 +783,7 @@ func openReader(path string) (io.ReadCloser, error) {
 	if err != nil {
 		return nil, err
 	}
-	if strings.HasSuffix(path, ".gz") {
+	if strings.HasSuffix(strings.ToLower(path), ".gz") {
 		gr, err := gzip.NewReader(f)
 		if err != nil {
 			f.Close()
@@ -941,10 +951,8 @@ func parseStructuredProfile(path string, stackEvents map[string]struct{}) (*pars
 }
 
 func openInput(path, eventType string) (sf *stackFile, hasMetadata bool, err error) {
-	format := detectFormat(path)
-	switch format {
-	case formatJFR:
-		parsed, err := parseJFRData(path, singleEventType(eventType), parseOpts{})
+	if detectFormat(path) != formatCollapsed {
+		parsed, err := parseStructuredProfile(path, singleEventType(eventType))
 		if err != nil {
 			return nil, true, err
 		}
@@ -953,25 +961,14 @@ func openInput(path, eventType string) (sf *stackFile, hasMetadata bool, err err
 			sf = &stackFile{}
 		}
 		return sf, true, nil
-	case formatPprof:
-		parsed, err := parsePprofData(path, singleEventType(eventType))
-		if err != nil {
-			return nil, true, err
-		}
-		sf = parsed.stacksByEvent[eventType]
-		if sf == nil {
-			sf = &stackFile{}
-		}
-		return sf, true, nil
-	default:
-		rc, err := openReader(path)
-		if err != nil {
-			return nil, false, err
-		}
-		defer rc.Close()
-		sf, err = parseCollapsed(rc)
-		return sf, false, err
 	}
+	rc, err := openReader(path)
+	if err != nil {
+		return nil, false, err
+	}
+	defer rc.Close()
+	sf, err = parseCollapsed(rc)
+	return sf, false, err
 }
 
 // stdinResult holds the result of parsing stdin with format auto-detection.

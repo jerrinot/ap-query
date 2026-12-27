@@ -28,9 +28,7 @@ var (
 	pprofMutexFixture  = filepath.Join("testdata", "mutex.pb.gz")
 )
 
-// ---------------------------------------------------------------------------
 // Format detection
-// ---------------------------------------------------------------------------
 
 func TestDetectFormatPprof(t *testing.T) {
 	tests := []struct {
@@ -52,9 +50,7 @@ func TestDetectFormatPprof(t *testing.T) {
 	}
 }
 
-// ---------------------------------------------------------------------------
 // CPU profile tests
-// ---------------------------------------------------------------------------
 
 func TestPprofHot(t *testing.T) {
 	path := pprofCPUFixture
@@ -69,7 +65,7 @@ func TestPprofHot(t *testing.T) {
 	}
 
 	out := captureOutput(func() {
-		cmdHot(sf, 20, false, 0)
+		mustNoErr(t, cmdHot(sf, 20, false, 0))
 	})
 
 	// Verify output has some content.
@@ -158,9 +154,7 @@ func TestPprofTrace(t *testing.T) {
 	}
 }
 
-// ---------------------------------------------------------------------------
 // Alloc profile tests
-// ---------------------------------------------------------------------------
 
 func TestPprofAllocProfile(t *testing.T) {
 	path := pprofAllocFixture
@@ -180,7 +174,7 @@ func TestPprofAllocProfile(t *testing.T) {
 	}
 
 	out := captureOutput(func() {
-		cmdHot(sf, 10, false, 0)
+		mustNoErr(t, cmdHot(sf, 10, false, 0))
 	})
 
 	if len(strings.TrimSpace(out)) == 0 {
@@ -210,9 +204,7 @@ func TestPprofAllocValueSelection(t *testing.T) {
 	}
 }
 
-// ---------------------------------------------------------------------------
 // Lock profile tests
-// ---------------------------------------------------------------------------
 
 func TestPprofLockProfile(t *testing.T) {
 	path := pprofMutexFixture
@@ -232,7 +224,7 @@ func TestPprofLockProfile(t *testing.T) {
 	}
 
 	out := captureOutput(func() {
-		cmdHot(sf, 10, false, 0)
+		mustNoErr(t, cmdHot(sf, 10, false, 0))
 	})
 
 	if len(strings.TrimSpace(out)) == 0 {
@@ -240,9 +232,7 @@ func TestPprofLockProfile(t *testing.T) {
 	}
 }
 
-// ---------------------------------------------------------------------------
 // Diff tests
-// ---------------------------------------------------------------------------
 
 func TestPprofDiff(t *testing.T) {
 	before := pprofCPUFixture
@@ -275,7 +265,7 @@ func TestPprofMixedDiff(t *testing.T) {
 
 	dir := t.TempDir()
 	collapsedPath := filepath.Join(dir, "before.txt")
-	os.WriteFile(collapsedPath, []byte("main;A.work;B.compute 50\nmain;A.work;C.old 30\n"), 0644)
+	mustNoErr(t, os.WriteFile(collapsedPath, []byte("main;A.work;B.compute 50\nmain;A.work;C.old 30\n"), 0644))
 
 	bSF, _, err := openInput(collapsedPath, "cpu")
 	if err != nil {
@@ -295,9 +285,7 @@ func TestPprofMixedDiff(t *testing.T) {
 	}
 }
 
-// ---------------------------------------------------------------------------
 // Lines test
-// ---------------------------------------------------------------------------
 
 func TestPprofLines(t *testing.T) {
 	path := pprofCPUFixture
@@ -319,7 +307,7 @@ func TestPprofLines(t *testing.T) {
 	method := ranked[0].name
 
 	out := captureOutput(func() {
-		cmdLines(sf, method, 10, true)
+		mustNoErr(t, cmdLines(sf, method, 10, true))
 	})
 
 	// pprof profiles from Go include line numbers, so output should have them.
@@ -328,9 +316,7 @@ func TestPprofLines(t *testing.T) {
 	}
 }
 
-// ---------------------------------------------------------------------------
 // Filter and Collapse
-// ---------------------------------------------------------------------------
 
 func TestPprofFilter(t *testing.T) {
 	path := pprofCPUFixture
@@ -385,9 +371,7 @@ func TestPprofCollapse(t *testing.T) {
 	}
 }
 
-// ---------------------------------------------------------------------------
 // Events command
-// ---------------------------------------------------------------------------
 
 func TestPprofEvents(t *testing.T) {
 	path := pprofCPUFixture
@@ -414,9 +398,7 @@ func TestPprofEventsCollapsedRejected(t *testing.T) {
 	}
 }
 
-// ---------------------------------------------------------------------------
 // Info command
-// ---------------------------------------------------------------------------
 
 func TestPprofInfo(t *testing.T) {
 	path := pprofCPUFixture
@@ -446,16 +428,14 @@ func TestPprofInfo(t *testing.T) {
 	}
 }
 
-// ---------------------------------------------------------------------------
 // Timeline and time-range errors
-// ---------------------------------------------------------------------------
 
 func TestPprofTimelineError(t *testing.T) {
 	path := pprofCPUFixture
 
 	_, err := preprocessProfile(preprocessOpts{
-		path:    path,
-		command: "timeline",
+		path:          path,
+		requireJFRMsg: "timeline requires a JFR file (pprof and collapsed text lack per-sample timestamps)",
 	})
 	if err == nil {
 		t.Fatal("expected error for timeline with pprof")
@@ -471,7 +451,6 @@ func TestPprofFromToWarning(t *testing.T) {
 	stderr := captureStream(&os.Stderr, func() {
 		_, err := preprocessProfile(preprocessOpts{
 			path:    path,
-			command: "hot",
 			fromStr: "5s",
 		})
 		if err != nil {
@@ -484,9 +463,7 @@ func TestPprofFromToWarning(t *testing.T) {
 	}
 }
 
-// ---------------------------------------------------------------------------
 // Stdin test
-// ---------------------------------------------------------------------------
 
 func TestPprofStdin(t *testing.T) {
 	// Generate a real pprof file, then pipe its contents via stdin.
@@ -556,9 +533,7 @@ func TestPprofStdinExplicitEvent(t *testing.T) {
 	}
 }
 
-// ---------------------------------------------------------------------------
 // Stack reversal — verify root-first ordering
-// ---------------------------------------------------------------------------
 
 func TestPprofStackReversal(t *testing.T) {
 	path := pprofCPUFixture
@@ -588,9 +563,7 @@ func TestPprofStackReversal(t *testing.T) {
 	}
 }
 
-// ---------------------------------------------------------------------------
 // openInput integration
-// ---------------------------------------------------------------------------
 
 func TestPprofOpenInput(t *testing.T) {
 	path := pprofCPUFixture
@@ -607,16 +580,13 @@ func TestPprofOpenInput(t *testing.T) {
 	}
 }
 
-// ---------------------------------------------------------------------------
 // preprocessProfile integration
-// ---------------------------------------------------------------------------
 
 func TestPprofPreprocessProfile(t *testing.T) {
 	path := pprofCPUFixture
 
 	pctx, err := preprocessProfile(preprocessOpts{
-		path:    path,
-		command: "hot",
+		path: path,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -629,9 +599,7 @@ func TestPprofPreprocessProfile(t *testing.T) {
 	}
 }
 
-// ---------------------------------------------------------------------------
 // Starlark script integration
-// ---------------------------------------------------------------------------
 
 func TestPprofScript(t *testing.T) {
 	path := pprofCPUFixture
@@ -643,12 +611,7 @@ for m in p.hot(n=3):
     print(m.name)
 `
 
-	out := captureOutput(func() {
-		code := runScript(script, "", nil, 5*time.Second)
-		if code != 0 {
-			t.Fatalf("script exit code %d", code)
-		}
-	})
+	out := mustRunScript(t, script)
 
 	if len(strings.TrimSpace(out)) == 0 {
 		t.Error("expected non-empty script output")
@@ -712,9 +675,7 @@ p.split([5.0])
 	}
 }
 
-// ---------------------------------------------------------------------------
 // classifyPprofSampleType unit tests
-// ---------------------------------------------------------------------------
 
 func TestClassifyPprofSampleType(t *testing.T) {
 	tests := []struct {
@@ -754,9 +715,7 @@ func TestClassifyPprofSampleTypeCaseInsensitive(t *testing.T) {
 	}
 }
 
-// ---------------------------------------------------------------------------
 // classifyPprofSampleTypes — multi-type priority resolution
-// ---------------------------------------------------------------------------
 
 func TestClassifyPprofSampleTypesPriority(t *testing.T) {
 	// CPU profile: samples/count (pri 1) AND cpu/nanoseconds (pri 2).
@@ -815,9 +774,7 @@ func TestClassifyPprofSampleTypesAllUnknown(t *testing.T) {
 	}
 }
 
-// ---------------------------------------------------------------------------
 // resolvePprofStack unit tests
-// ---------------------------------------------------------------------------
 
 func TestResolvePprofStackEmpty(t *testing.T) {
 	sample := &pprofProfile.Sample{Location: nil}
@@ -1003,9 +960,7 @@ func TestResolvePprofStackDeepInlining(t *testing.T) {
 	}
 }
 
-// ---------------------------------------------------------------------------
 // extractPprofThread unit tests
-// ---------------------------------------------------------------------------
 
 func TestExtractPprofThreadLabel(t *testing.T) {
 	sample := &pprofProfile.Sample{
@@ -1058,9 +1013,7 @@ func TestExtractPprofThreadEmptyLabel(t *testing.T) {
 	}
 }
 
-// ---------------------------------------------------------------------------
 // buildParsedProfile unit tests
-// ---------------------------------------------------------------------------
 
 func TestBuildParsedProfileEmpty(t *testing.T) {
 	// Profile with SampleTypes but no samples.
@@ -1310,9 +1263,7 @@ func TestBuildParsedProfileThreadSeparation(t *testing.T) {
 	}
 }
 
-// ---------------------------------------------------------------------------
 // Error path tests
-// ---------------------------------------------------------------------------
 
 func TestPprofFileNotFound(t *testing.T) {
 	_, err := parsePprofData("/nonexistent/path/cpu.pb.gz", nil)
@@ -1324,7 +1275,7 @@ func TestPprofFileNotFound(t *testing.T) {
 func TestPprofCorruptFile(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "corrupt.pb.gz")
-	os.WriteFile(path, []byte("this is not a pprof file at all"), 0644)
+	mustNoErr(t, os.WriteFile(path, []byte("this is not a pprof file at all"), 0644))
 
 	_, err := parsePprofData(path, nil)
 	if err == nil {
@@ -1338,7 +1289,7 @@ func TestPprofCorruptFile(t *testing.T) {
 func TestPprofEmptyFile(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "empty.pb.gz")
-	os.WriteFile(path, []byte{}, 0644)
+	mustNoErr(t, os.WriteFile(path, []byte{}, 0644))
 
 	_, err := parsePprofData(path, nil)
 	if err == nil {
@@ -1360,9 +1311,7 @@ func TestPprofFromReaderEmpty(t *testing.T) {
 	}
 }
 
-// ---------------------------------------------------------------------------
 // File extension tests
-// ---------------------------------------------------------------------------
 
 func TestPprofPprofExtension(t *testing.T) {
 	// Generate a profile but save with .pprof extension.
@@ -1374,7 +1323,7 @@ func TestPprofPprofExtension(t *testing.T) {
 
 	dir := t.TempDir()
 	pprofPath := filepath.Join(dir, "profile.pprof")
-	os.WriteFile(pprofPath, data, 0644)
+	mustNoErr(t, os.WriteFile(pprofPath, data, 0644))
 
 	sf, hasMetadata, err := openInput(pprofPath, "cpu")
 	if err != nil {
@@ -1399,7 +1348,7 @@ func TestPprofPbExtension(t *testing.T) {
 
 	dir := t.TempDir()
 	pbPath := filepath.Join(dir, "profile.pb")
-	os.WriteFile(pbPath, data, 0644)
+	mustNoErr(t, os.WriteFile(pbPath, data, 0644))
 
 	sf, hasMetadata, err := openInput(pbPath, "cpu")
 	if err != nil {
@@ -1413,9 +1362,7 @@ func TestPprofPbExtension(t *testing.T) {
 	}
 }
 
-// ---------------------------------------------------------------------------
 // Threads integration
-// ---------------------------------------------------------------------------
 
 func TestPprofThreads(t *testing.T) {
 	path := pprofCPUFixture
@@ -1473,7 +1420,7 @@ func TestPprofThreadFilter(t *testing.T) {
 		t.Errorf("expected 100 samples for worker thread, got %d", filtered.totalSamples)
 	}
 	out := captureOutput(func() {
-		cmdHot(filtered, 10, false, 0)
+		mustNoErr(t, cmdHot(filtered, 10, false, 0))
 	})
 	if !strings.Contains(out, "worker.run") {
 		t.Errorf("expected worker.run in filtered output, got:\n%s", out)
@@ -1483,9 +1430,7 @@ func TestPprofThreadFilter(t *testing.T) {
 	}
 }
 
-// ---------------------------------------------------------------------------
 // FQN flag
-// ---------------------------------------------------------------------------
 
 func TestPprofHotFQN(t *testing.T) {
 	path := pprofCPUFixture
@@ -1500,7 +1445,7 @@ func TestPprofHotFQN(t *testing.T) {
 	}
 
 	out := captureOutput(func() {
-		cmdHot(sf, 20, true, 0)
+		mustNoErr(t, cmdHot(sf, 20, true, 0))
 	})
 
 	if len(strings.TrimSpace(out)) == 0 {
@@ -1508,9 +1453,7 @@ func TestPprofHotFQN(t *testing.T) {
 	}
 }
 
-// ---------------------------------------------------------------------------
 // --no-idle with pprof
-// ---------------------------------------------------------------------------
 
 func TestPprofNoIdle(t *testing.T) {
 	path := pprofCPUFixture
@@ -1531,9 +1474,7 @@ func TestPprofNoIdle(t *testing.T) {
 	}
 }
 
-// ---------------------------------------------------------------------------
 // Collapse round-trip
-// ---------------------------------------------------------------------------
 
 func TestPprofCollapseRoundTrip(t *testing.T) {
 	path := pprofCPUFixture
@@ -1564,9 +1505,7 @@ func TestPprofCollapseRoundTrip(t *testing.T) {
 	}
 }
 
-// ---------------------------------------------------------------------------
 // Alloc events listing
-// ---------------------------------------------------------------------------
 
 func TestPprofAllocEvents(t *testing.T) {
 	path := pprofAllocFixture
@@ -1583,16 +1522,13 @@ func TestPprofAllocEvents(t *testing.T) {
 	}
 }
 
-// ---------------------------------------------------------------------------
 // Explicit --event flag with pprof
-// ---------------------------------------------------------------------------
 
 func TestPprofPreprocessProfileAllocEvent(t *testing.T) {
 	path := pprofAllocFixture
 
 	pctx, err := preprocessProfile(preprocessOpts{
 		path:      path,
-		command:   "hot",
 		eventFlag: "alloc",
 	})
 	if err != nil {
@@ -1608,7 +1544,6 @@ func TestPprofPreprocessProfileInvalidEvent(t *testing.T) {
 
 	_, err := preprocessProfile(preprocessOpts{
 		path:      path,
-		command:   "hot",
 		eventFlag: "invalid_event",
 	})
 	if err == nil {
@@ -1616,9 +1551,7 @@ func TestPprofPreprocessProfileInvalidEvent(t *testing.T) {
 	}
 }
 
-// ---------------------------------------------------------------------------
 // Diff with alloc profiles
-// ---------------------------------------------------------------------------
 
 func TestPprofDiffAlloc(t *testing.T) {
 	before := pprofAllocFixture
@@ -1645,9 +1578,7 @@ func TestPprofDiffAlloc(t *testing.T) {
 	}
 }
 
-// ---------------------------------------------------------------------------
 // Large profile
-// ---------------------------------------------------------------------------
 
 func TestPprofLargeProfile(t *testing.T) {
 	if testing.Short() {
@@ -1679,9 +1610,7 @@ func TestPprofLargeProfile(t *testing.T) {
 	}
 }
 
-// ---------------------------------------------------------------------------
 // Stdin: non-gzip (text) stays collapsed
-// ---------------------------------------------------------------------------
 
 func TestPprofStdinPlainText(t *testing.T) {
 	input := "A;B;C 10\nX;Y 5\n"
@@ -1694,9 +1623,7 @@ func TestPprofStdinPlainText(t *testing.T) {
 	}
 }
 
-// ---------------------------------------------------------------------------
 // Stdin diff — pprof event resolution through stdin
-// ---------------------------------------------------------------------------
 
 func TestPprofStdinDiffAllocBefore(t *testing.T) {
 	// Pipe alloc pprof as "before" via stdin, file as "after".
@@ -1763,9 +1690,7 @@ func TestPprofStdinDiffCollapsed(t *testing.T) {
 	_ = stderr
 }
 
-// ---------------------------------------------------------------------------
 // Starlark script — extended pprof API coverage
-// ---------------------------------------------------------------------------
 
 func TestPprofScriptEvents(t *testing.T) {
 	path := pprofCPUFixture
@@ -1775,12 +1700,7 @@ p = open("` + path + `")
 for e in p.events:
     print(e)
 `
-	out := captureOutput(func() {
-		code := runScript(script, "", nil, 5*time.Second)
-		if code != 0 {
-			t.Fatalf("script exit code %d", code)
-		}
-	})
+	out := mustRunScript(t, script)
 
 	if !strings.Contains(out, "cpu") {
 		t.Errorf("expected 'cpu' in events, got:\n%s", out)
@@ -1795,12 +1715,7 @@ p = open("` + path + `")
 f = p.filter(lambda s: s.has("pprofBusy"))
 print(f.samples)
 `
-	out := captureOutput(func() {
-		code := runScript(script, "", nil, 5*time.Second)
-		if code != 0 {
-			t.Fatalf("script exit code %d", code)
-		}
-	})
+	out := mustRunScript(t, script)
 
 	samples := strings.TrimSpace(out)
 	if samples == "0" {
@@ -1822,12 +1737,7 @@ func TestPprofScriptTree(t *testing.T) {
 p = open("` + path + `")
 print(p.tree(depth=3, min_pct=0.1))
 `
-	out := captureOutput(func() {
-		code := runScript(script, "", nil, 5*time.Second)
-		if code != 0 {
-			t.Fatalf("script exit code %d", code)
-		}
-	})
+	out := mustRunScript(t, script)
 
 	if len(strings.TrimSpace(out)) == 0 {
 		t.Skip("empty tree output (profiler captured no samples)")
@@ -1856,12 +1766,7 @@ func TestPprofScriptCallers(t *testing.T) {
 p = open("` + path + `")
 print(p.callers("` + method + `"))
 `
-	out := captureOutput(func() {
-		code := runScript(script, "", nil, 5*time.Second)
-		if code != 0 {
-			t.Fatalf("script exit code %d", code)
-		}
-	})
+	out := mustRunScript(t, script)
 
 	if len(strings.TrimSpace(out)) == 0 {
 		t.Error("expected non-empty callers output from script")
@@ -1889,12 +1794,7 @@ func TestPprofScriptTrace(t *testing.T) {
 p = open("` + path + `")
 print(p.trace("` + method + `"))
 `
-	out := captureOutput(func() {
-		code := runScript(script, "", nil, 5*time.Second)
-		if code != 0 {
-			t.Fatalf("script exit code %d", code)
-		}
-	})
+	out := mustRunScript(t, script)
 
 	if len(strings.TrimSpace(out)) == 0 {
 		t.Error("expected non-empty trace output from script")
@@ -1909,12 +1809,7 @@ p = open("` + path + `")
 f = p.no_idle()
 print(f.samples)
 `
-	out := captureOutput(func() {
-		code := runScript(script, "", nil, 5*time.Second)
-		if code != 0 {
-			t.Fatalf("script exit code %d", code)
-		}
-	})
+	out := mustRunScript(t, script)
 
 	if len(strings.TrimSpace(out)) == 0 {
 		t.Error("expected non-empty no_idle output from script")
@@ -1928,12 +1823,7 @@ func TestPprofScriptSummary(t *testing.T) {
 p = open("` + path + `")
 print(p.summary())
 `
-	out := captureOutput(func() {
-		code := runScript(script, "", nil, 5*time.Second)
-		if code != 0 {
-			t.Fatalf("script exit code %d", code)
-		}
-	})
+	out := mustRunScript(t, script)
 
 	if len(strings.TrimSpace(out)) == 0 {
 		t.Error("expected non-empty summary output from script")
@@ -1949,12 +1839,7 @@ for s in p.stacks:
     print(s.leaf, s.root, s.depth, s.samples)
     break
 `
-	out := captureOutput(func() {
-		code := runScript(script, "", nil, 5*time.Second)
-		if code != 0 {
-			t.Fatalf("script exit code %d", code)
-		}
-	})
+	out := mustRunScript(t, script)
 
 	if len(strings.TrimSpace(out)) == 0 {
 		t.Skip("no stacks in profile")
@@ -1971,12 +1856,7 @@ b = open("` + after + `")
 result = diff(a, b)
 print(result)
 `
-	out := captureOutput(func() {
-		code := runScript(script, "", nil, 5*time.Second)
-		if code != 0 {
-			t.Fatalf("script exit code %d", code)
-		}
-	})
+	out := mustRunScript(t, script)
 
 	if len(strings.TrimSpace(out)) == 0 {
 		t.Error("expected non-empty diff output from script")
@@ -1991,12 +1871,7 @@ p = open("` + path + `", event="alloc")
 print(p.event)
 print(p.samples)
 `
-	out := captureOutput(func() {
-		code := runScript(script, "", nil, 5*time.Second)
-		if code != 0 {
-			t.Fatalf("script exit code %d", code)
-		}
-	})
+	out := mustRunScript(t, script)
 
 	lines := strings.Split(strings.TrimSpace(out), "\n")
 	if len(lines) < 2 {
@@ -2032,21 +1907,14 @@ func TestPprofScriptOpenWithThread(t *testing.T) {
 p = open("` + path + `", thread="nonexistent-thread")
 print(p.samples)
 `
-	out := captureOutput(func() {
-		code := runScript(script, "", nil, 5*time.Second)
-		if code != 0 {
-			t.Fatalf("script exit code %d", code)
-		}
-	})
+	out := mustRunScript(t, script)
 
 	if strings.TrimSpace(out) != "0" {
 		t.Errorf("expected 0 samples for nonexistent thread, got:\n%s", out)
 	}
 }
 
-// ---------------------------------------------------------------------------
 // Script open("-") with stdin pprof
-// ---------------------------------------------------------------------------
 
 func TestPprofScriptOpenStdinMetadata(t *testing.T) {
 	// open("-") with pprof stdin should preserve metadata (events list).
@@ -2130,9 +1998,7 @@ print("samples=" + str(p.samples))
 	}
 }
 
-// ---------------------------------------------------------------------------
 // CLI integration tests via runCLIForTest
-// ---------------------------------------------------------------------------
 
 func TestPprofCLIEvents(t *testing.T) {
 	path := pprofCPUFixture
@@ -2235,9 +2101,7 @@ func TestPprofCLIDiff(t *testing.T) {
 	}
 }
 
-// ---------------------------------------------------------------------------
 // parseStructuredProfile dispatch
-// ---------------------------------------------------------------------------
 
 func TestParseStructuredProfilePprof(t *testing.T) {
 	path := pprofCPUFixture
@@ -2264,9 +2128,7 @@ func TestParseStructuredProfileCollapsed(t *testing.T) {
 	}
 }
 
-// ---------------------------------------------------------------------------
 // Info with duration from pprof
-// ---------------------------------------------------------------------------
 
 func TestPprofInfoWithDuration(t *testing.T) {
 	// CPU profiles from Go runtime have DurationNanos set.
@@ -2302,9 +2164,7 @@ func TestPprofInfoWithDuration(t *testing.T) {
 	}
 }
 
-// ---------------------------------------------------------------------------
 // Raw (uncompressed) protobuf pprof stdin
-// ---------------------------------------------------------------------------
 
 // decompressPprof reads a .pb.gz file and returns the raw protobuf bytes.
 func decompressPprof(t *testing.T, path string) []byte {

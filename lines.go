@@ -21,7 +21,7 @@ func newLinesCmd() *cobra.Command {
 			if method == "" {
 				return fmt.Errorf("-m/--method required")
 			}
-			pctx, err := preprocessProfile(shared.toOpts(args[0], "lines"))
+			pctx, err := preprocessProfile(shared.toOpts(args[0]))
 			if err != nil {
 				return err
 			}
@@ -42,7 +42,7 @@ type lineEntry struct {
 }
 
 // computeLines returns the per-source-line sample counts for the given method.
-// hasMethod is true when frames match but no line info is available.
+// hasMethod is true when frames match even if no line info is available.
 func computeLines(sf *stackFile, method string, top int, fqn bool) (result []lineEntry, hasMethod bool) {
 	if sf.totalSamples == 0 {
 		return nil, false
@@ -53,46 +53,53 @@ func computeLines(sf *stackFile, method string, top int, fqn bool) (result []lin
 		line uint32
 	}
 	lineCounts := make(map[lineKey]int)
-	foundAny := false
 
 	for i := range sf.stacks {
 		st := &sf.stacks[i]
-		seen := make(map[lineKey]bool)
+		var seen map[lineKey]bool
 		for j, fr := range st.frames {
-			if matchesMethod(fr, method) && st.lines[j] > 0 {
-				key := lineKey{displayName(fr, fqn), st.lines[j]}
-				if !seen[key] {
-					lineCounts[key] += st.count
-					seen[key] = true
-				}
-				foundAny = true
+			if !matchesMethod(fr, method) {
+				continue
+			}
+			hasMethod = true
+			if j >= len(st.lines) || st.lines[j] == 0 {
+				continue
+			}
+			key := lineKey{displayName(fr, fqn), st.lines[j]}
+			if seen == nil {
+				seen = make(map[lineKey]bool)
+			}
+			if !seen[key] {
+				lineCounts[key] += st.count
+				seen[key] = true
 			}
 		}
 	}
 
-	if !foundAny {
-		for i := range sf.stacks {
-			for _, fr := range sf.stacks[i].frames {
-				if matchesMethod(fr, method) {
-					return nil, true
-				}
-			}
-		}
-		return nil, false
+	if len(lineCounts) == 0 {
+		return nil, hasMethod
 	}
 
-	var ranked []lineEntry
+	ranked := make([]lineEntry, 0, len(lineCounts))
 	for k, c := range lineCounts {
 		ranked = append(ranked, lineEntry{k.name, k.line, c})
 	}
-	sort.Slice(ranked, func(i, j int) bool { return ranked[i].samples > ranked[j].samples })
+	sort.Slice(ranked, func(i, j int) bool {
+		if ranked[i].samples != ranked[j].samples {
+			return ranked[i].samples > ranked[j].samples
+		}
+		if ranked[i].name != ranked[j].name {
+			return ranked[i].name < ranked[j].name
+		}
+		return ranked[i].line < ranked[j].line
+	})
 	ranked = ranked[:truncate(len(ranked), top)]
 	return ranked, true
 }
 
 func cmdLines(sf *stackFile, method string, top int, fqn bool) error {
 	if sf.totalSamples == 0 {
-		fmt.Fprintln(os.Stdout, "no samples (empty profile or all filtered out)")
+		fmt.Println("no samples (empty profile or all filtered out)")
 		return nil
 	}
 	ranked, hasMethod := computeLines(sf, method, top, fqn)

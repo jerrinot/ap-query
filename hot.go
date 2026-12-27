@@ -20,7 +20,7 @@ func newHotCmd() *cobra.Command {
 			if assertBelow < 0 {
 				return fmt.Errorf("--assert-below must not be negative (got %g)", assertBelow)
 			}
-			pctx, err := preprocessProfile(shared.toOpts(args[0], "hot"))
+			pctx, err := preprocessProfile(shared.toOpts(args[0]))
 			if err != nil {
 				return err
 			}
@@ -36,6 +36,7 @@ func newHotCmd() *cobra.Command {
 
 type hotEntry struct {
 	name       string
+	fqn        string
 	selfCount  int
 	totalCount int
 }
@@ -56,32 +57,109 @@ func computeHot(sf *stackFile, fqn bool) []hotEntry {
 		return nil
 	}
 
+	type fqnWeight struct {
+		self  int
+		total int
+	}
+
 	sc := selfCounts(sf, fqn)
 	totalCounts := make(map[string]int)
+	var fqnWeights map[string]map[string]*fqnWeight
+	if !fqn {
+		fqnWeights = make(map[string]map[string]*fqnWeight)
+	}
 
 	for i := range sf.stacks {
 		st := &sf.stacks[i]
-		seen := make(map[string]bool)
-		for _, fr := range st.frames {
-			key := displayName(fr, fqn)
-			if !seen[key] {
+		seenKey := make(map[string]bool)
+		var seenFQN map[string]bool
+		if !fqn {
+			seenFQN = make(map[string]bool)
+		}
+		leafIdx := len(st.frames) - 1
+		for j, fr := range st.frames {
+			if fqn {
+				key := displayName(fr, true)
+				if !seenKey[key] {
+					totalCounts[key] += st.count
+					seenKey[key] = true
+				}
+				continue
+			}
+			key, rawFQN := splitDisplayName(fr)
+			if !seenKey[key] {
 				totalCounts[key] += st.count
-				seen[key] = true
+				seenKey[key] = true
+			}
+			m := fqnWeights[key]
+			if m == nil {
+				m = make(map[string]*fqnWeight)
+				fqnWeights[key] = m
+			}
+			w := m[rawFQN]
+			if w == nil {
+				w = &fqnWeight{}
+				m[rawFQN] = w
+			}
+			if !seenFQN[rawFQN] {
+				w.total += st.count
+				seenFQN[rawFQN] = true
+			}
+			if j == leafIdx {
+				w.self += st.count
 			}
 		}
 	}
 
-	var ranked []hotEntry
-	for name, s := range sc {
-		ranked = append(ranked, hotEntry{name, s, totalCounts[name]})
-	}
-	for name, tc := range totalCounts {
-		if _, hasSelf := sc[name]; !hasSelf {
-			ranked = append(ranked, hotEntry{name, 0, tc})
+	dominantFQN := func(name string) string {
+		if fqn {
+			return name
 		}
+		bestName := name
+		var best *fqnWeight
+		for candidate, w := range fqnWeights[name] {
+			if best == nil ||
+				w.self > best.self ||
+				(w.self == best.self && w.total > best.total) ||
+				(w.self == best.self && w.total == best.total && candidate < bestName) {
+				bestName = candidate
+				best = w
+			}
+		}
+		return bestName
 	}
-	sort.Slice(ranked, func(i, j int) bool { return ranked[i].selfCount > ranked[j].selfCount })
+
+	ranked := make([]hotEntry, 0, len(totalCounts))
+	for name, tc := range totalCounts {
+		ranked = append(ranked, hotEntry{
+			name:       name,
+			fqn:        dominantFQN(name),
+			selfCount:  sc[name],
+			totalCount: tc,
+		})
+	}
+	sort.Slice(ranked, func(i, j int) bool {
+		if ranked[i].selfCount != ranked[j].selfCount {
+			return ranked[i].selfCount > ranked[j].selfCount
+		}
+		if ranked[i].totalCount != ranked[j].totalCount {
+			return ranked[i].totalCount > ranked[j].totalCount
+		}
+		return ranked[i].name < ranked[j].name
+	})
 	return ranked
+}
+
+func sortHotByTotal(entries []hotEntry) {
+	sort.Slice(entries, func(i, j int) bool {
+		if entries[i].totalCount != entries[j].totalCount {
+			return entries[i].totalCount > entries[j].totalCount
+		}
+		if entries[i].selfCount != entries[j].selfCount {
+			return entries[i].selfCount > entries[j].selfCount
+		}
+		return entries[i].name < entries[j].name
+	})
 }
 
 // computeHotSorted returns hot entries sorted by the given key ("self" or "total").
@@ -95,7 +173,7 @@ func computeHotSorted(sf *stackFile, fqn bool, sortBy string) ([]hotEntry, error
 	}
 	ranked := computeHot(sf, fqn)
 	if sortBy == "total" {
-		sort.Slice(ranked, func(i, j int) bool { return ranked[i].totalCount > ranked[j].totalCount })
+		sortHotByTotal(ranked)
 	}
 	return ranked, nil
 }
@@ -117,7 +195,7 @@ func printHotTables(ranked []hotEntry, top, totalSamples int, showTopN bool) {
 
 	totalRanked := make([]hotEntry, len(ranked))
 	copy(totalRanked, ranked)
-	sort.Slice(totalRanked, func(i, j int) bool { return totalRanked[i].totalCount > totalRanked[j].totalCount })
+	sortHotByTotal(totalRanked)
 	totalRanked = totalRanked[:truncate(len(totalRanked), top)]
 
 	fmt.Println()
@@ -143,8 +221,7 @@ func cmdHot(sf *stackFile, top int, fqn bool, assertBelow float64) error {
 
 	printHotTables(ranked, top, sf.totalSamples, false)
 
-	// assert-below stays on self-time section only
-	if assertBelow > 0 && len(ranked) > 0 {
+	if assertBelow > 0 {
 		selfPct := pctOf(ranked[0].selfCount, sf.totalSamples)
 		if selfPct >= assertBelow {
 			return fmt.Errorf("ASSERT FAILED: %s self=%.1f%% >= threshold %.1f%%", ranked[0].name, selfPct, assertBelow)

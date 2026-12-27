@@ -7,7 +7,7 @@ import (
 	"strings"
 )
 
-// pathTree holds path-aggregated sample counts for tree/callers display.
+// pathTree holds path-aggregated sample counts for tree/callers/trace display.
 type pathTree struct {
 	samples      map[string]int
 	selfSamples  map[string]int
@@ -15,36 +15,69 @@ type pathTree struct {
 	totalSamples int
 }
 
-// aggregateFromRoot builds a path tree starting from the root of all stacks.
-// Used when no specific method is specified for the tree command.
-func aggregateFromRoot(sf *stackFile) *pathTree {
-	pt := &pathTree{
+func newPathTree(totalSamples int) *pathTree {
+	return &pathTree{
 		samples:      make(map[string]int),
 		selfSamples:  make(map[string]int),
 		matchedNames: make(map[string]bool),
-		totalSamples: sf.totalSamples,
+		totalSamples: totalSamples,
 	}
+}
 
+func (pt *pathTree) addPath(path []string, count int) {
+	if len(path) == 0 {
+		return
+	}
+	var b strings.Builder
+	for i, seg := range path {
+		if i > 0 {
+			b.WriteByte(';')
+		}
+		b.WriteString(seg)
+		pt.samples[b.String()] += count
+	}
+	pt.selfSamples[b.String()] += count
+}
+
+func (pt *pathTree) indexChildren() (roots []string, children map[string][]string) {
+	children = make(map[string][]string)
+	for key := range pt.samples {
+		if sep := strings.LastIndexByte(key, ';'); sep >= 0 {
+			parent := key[:sep]
+			children[parent] = append(children[parent], key)
+		} else {
+			roots = append(roots, key)
+		}
+	}
+	return roots, children
+}
+
+func printMatchedHeader(w io.Writer, matchedNames map[string]bool) {
+	if len(matchedNames) <= 1 {
+		return
+	}
+	names := make([]string, 0, len(matchedNames))
+	for n := range matchedNames {
+		names = append(names, n)
+	}
+	sort.Strings(names)
+	fmt.Fprintf(w, "# matched %d methods: %s\n", len(matchedNames), strings.Join(names, ", "))
+}
+
+// aggregateFromRoot builds a path tree starting from the root of all stacks.
+// Used when no specific method is specified for the tree command.
+func aggregateFromRoot(sf *stackFile) *pathTree {
+	pt := newPathTree(sf.totalSamples)
 	for i := range sf.stacks {
 		st := &sf.stacks[i]
-		// Build path from root (index 0) to leaf
-		for depth := 1; depth <= len(st.frames); depth++ {
-			path := make([]string, depth)
-			for j := 0; j < depth; j++ {
-				path[j] = shortName(st.frames[j])
-			}
-			key := strings.Join(path, ";")
-			pt.samples[key] += st.count
+		if len(st.frames) == 0 {
+			continue
 		}
-		// Mark leaf as having self samples
-		if len(st.frames) > 0 {
-			fullPath := make([]string, len(st.frames))
-			for j := 0; j < len(st.frames); j++ {
-				fullPath[j] = shortName(st.frames[j])
-			}
-			leafKey := strings.Join(fullPath, ";")
-			pt.selfSamples[leafKey] += st.count
+		path := make([]string, len(st.frames))
+		for j, fr := range st.frames {
+			path[j] = shortName(fr)
 		}
+		pt.addPath(path, st.count)
 	}
 	return pt
 }
@@ -53,25 +86,13 @@ func aggregateFromRoot(sf *stackFile) *pathTree {
 // and calls extract to get the path to aggregate. extract receives the
 // stack's frames slice and the index of the matched frame.
 func aggregatePaths(sf *stackFile, method string, extract func(frames []string, matchIdx int) []string) *pathTree {
-	pt := &pathTree{
-		samples:      make(map[string]int),
-		selfSamples:  make(map[string]int),
-		matchedNames: make(map[string]bool),
-		totalSamples: sf.totalSamples,
-	}
-
+	pt := newPathTree(sf.totalSamples)
 	for i := range sf.stacks {
 		st := &sf.stacks[i]
 		for j, fr := range st.frames {
 			if matchesMethod(fr, method) {
 				pt.matchedNames[shortName(fr)] = true
-				path := extract(st.frames, j)
-				for depth := 1; depth <= len(path); depth++ {
-					key := strings.Join(path[:depth], ";")
-					pt.samples[key] += st.count
-				}
-				leafKey := strings.Join(path, ";")
-				pt.selfSamples[leafKey] += st.count
+				pt.addPath(extract(st.frames, j), st.count)
 				break
 			}
 		}
@@ -88,19 +109,9 @@ func (pt *pathTree) fprintTree(w io.Writer, sf *stackFile, method string, maxDep
 		return
 	}
 
-	if len(pt.matchedNames) > 1 {
-		names := make([]string, 0, len(pt.matchedNames))
-		for n := range pt.matchedNames {
-			names = append(names, n)
-		}
-		sort.Strings(names)
-		fmt.Fprintf(w, "# matched %d methods: %s\n", len(pt.matchedNames), strings.Join(names, ", "))
-	}
-
-	roots := make(map[string]bool)
-	for key := range pt.samples {
-		roots[strings.SplitN(key, ";", 2)[0]] = true
-	}
+	printMatchedHeader(w, pt.matchedNames)
+	sortedRoots, childrenByParent := pt.indexChildren()
+	sort.Strings(sortedRoots)
 
 	var walk func(prefix string, depth, indent int)
 	walk = func(prefix string, depth, indent int) {
@@ -109,8 +120,10 @@ func (pt *pathTree) fprintTree(w io.Writer, sf *stackFile, method string, maxDep
 		if pct < minPct {
 			return
 		}
-		parts := strings.Split(prefix, ";")
-		name := parts[len(parts)-1]
+		name := prefix
+		if sep := strings.LastIndexByte(prefix, ';'); sep >= 0 {
+			name = prefix[sep+1:]
+		}
 		pad := strings.Repeat("  ", indent)
 		selfSuffix := ""
 		if showSelf {
@@ -125,28 +138,19 @@ func (pt *pathTree) fprintTree(w io.Writer, sf *stackFile, method string, maxDep
 		if depth >= maxDepth {
 			return
 		}
-		type child struct {
-			key     string
-			samples int
-		}
-		var children []child
-		pfx := prefix + ";"
-		for key, cnt := range pt.samples {
-			if strings.HasPrefix(key, pfx) && strings.Count(key, ";") == strings.Count(prefix, ";")+1 {
-				children = append(children, child{key, cnt})
+		children := childrenByParent[prefix]
+		sort.Slice(children, func(i, j int) bool {
+			si, sj := pt.samples[children[i]], pt.samples[children[j]]
+			if si != sj {
+				return si > sj
 			}
-		}
-		sort.Slice(children, func(i, j int) bool { return children[i].samples > children[j].samples })
-		for _, c := range children {
-			walk(c.key, depth+1, indent+1)
+			return children[i] < children[j]
+		})
+		for _, childKey := range children {
+			walk(childKey, depth+1, indent+1)
 		}
 	}
 
-	sortedRoots := make([]string, 0, len(roots))
-	for r := range roots {
-		sortedRoots = append(sortedRoots, r)
-	}
-	sort.Strings(sortedRoots)
 	for _, root := range sortedRoots {
 		walk(root, 1, 0)
 	}

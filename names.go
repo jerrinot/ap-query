@@ -8,26 +8,26 @@ import (
 	"strings"
 )
 
-func shortName(frame string) string {
-	base := strings.ReplaceAll(frame, "/", ".")
+func isAllDigits(s string) bool {
+	if s == "" {
+		return false
+	}
+	for i := range len(s) {
+		if s[i] < '0' || s[i] > '9' {
+			return false
+		}
+	}
+	return true
+}
 
+func shortNameFromFQN(base string) string {
 	// Native frames from shared libraries: "libc.so.6.__sched_yield" → "__sched_yield"
 	if soIdx := strings.Index(base, ".so."); soIdx >= 0 {
 		after := base[soIdx+4:]
 		// Skip version components (all-digit parts like "6" in libc.so.6)
 		for {
 			dot := strings.IndexByte(after, '.')
-			if dot < 0 {
-				break
-			}
-			allDigits := true
-			for _, c := range after[:dot] {
-				if c < '0' || c > '9' {
-					allDigits = false
-					break
-				}
-			}
-			if !allDigits {
+			if dot < 0 || !isAllDigits(after[:dot]) {
 				break
 			}
 			after = after[dot+1:]
@@ -37,12 +37,22 @@ func shortName(frame string) string {
 		}
 	}
 
-	// Java frames: "com/example/App.process" → "App.process"
-	parts := strings.Split(base, ".")
-	if len(parts) >= 2 {
-		return parts[len(parts)-2] + "." + parts[len(parts)-1]
+	// Java frames: "com.example.App.process" → "App.process"
+	if lastDot := strings.LastIndexByte(base, '.'); lastDot > 0 {
+		if prevDot := strings.LastIndexByte(base[:lastDot], '.'); prevDot >= 0 {
+			return base[prevDot+1:]
+		}
 	}
 	return base
+}
+
+func shortName(frame string) string {
+	return shortNameFromFQN(strings.ReplaceAll(frame, "/", "."))
+}
+
+func splitDisplayName(frame string) (short, fqn string) {
+	fqn = strings.ReplaceAll(frame, "/", ".")
+	return shortNameFromFQN(fqn), fqn
 }
 
 func displayName(frame string, fqn bool) string {
@@ -55,12 +65,23 @@ func displayName(frame string, fqn bool) string {
 func matchesMethod(frame, pattern string) bool {
 	normalized := strings.ReplaceAll(frame, "/", ".")
 	pattern = strings.ReplaceAll(pattern, "/", ".")
-	return strings.Contains(normalized, pattern) || strings.Contains(shortName(frame), pattern)
+	return strings.Contains(normalized, pattern)
 }
 
 func matchesHide(frame string, re *regexp.Regexp) bool {
 	normalized := strings.ReplaceAll(frame, "/", ".")
 	return re.MatchString(normalized) || re.MatchString(shortName(frame))
+}
+
+func compileHideRegex(hide string) (*regexp.Regexp, error) {
+	if hide == "" {
+		return nil, nil
+	}
+	re, err := regexp.Compile(hide)
+	if err != nil {
+		return nil, fmt.Errorf("invalid --hide regex: %w", err)
+	}
+	return re, nil
 }
 
 // idleJavaPatterns match Java idle frames by exact class name and method
@@ -123,7 +144,7 @@ func threadPrefix(thread string) string {
 	if thread == "" {
 		return ""
 	}
-	return fmt.Sprintf("[%s];", thread)
+	return "[" + thread + "];"
 }
 
 // uniqueFrames returns deduplicated raw frames and whether any contains '$'.
@@ -164,7 +185,7 @@ func levenshtein(a, b string) int {
 			if a[i-1] == b[j-1] {
 				cost = 0
 			}
-			curr[j] = min(curr[j-1]+1, min(prev[j]+1, prev[j-1]+cost))
+			curr[j] = min(curr[j-1]+1, prev[j]+1, prev[j-1]+cost)
 		}
 		prev, curr = curr, prev
 	}

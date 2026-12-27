@@ -3,6 +3,7 @@ package main
 import (
 	"fmt"
 	"regexp"
+	"slices"
 	"sort"
 	"time"
 )
@@ -23,14 +24,14 @@ func parseSpanFilter(tagRaw, minRaw string) (*spanFilter, error) {
 	if tagRaw != "" {
 		re, err := regexp.Compile("^(?:" + tagRaw + ")$")
 		if err != nil {
-			return nil, fmt.Errorf("invalid --span regex %q: %v", tagRaw, err)
+			return nil, fmt.Errorf("invalid --span regex %q: %w", tagRaw, err)
 		}
 		f.tag = re
 	}
 	if minRaw != "" {
 		d, err := time.ParseDuration(minRaw)
 		if err != nil {
-			return nil, fmt.Errorf("invalid --span-min value %q: %v", minRaw, err)
+			return nil, fmt.Errorf("invalid --span-min value %q: %w", minRaw, err)
 		}
 		if d < 0 {
 			return nil, fmt.Errorf("--span-min must not be negative (got %s)", minRaw)
@@ -78,7 +79,7 @@ func newSpanIndex(spans []spanEvent, f *spanFilter) *spanIndex {
 	deltas := make(intervalDeltas)
 	for i := range spans {
 		s := &spans[i]
-		if !f.matches(s) {
+		if s.durationNanos <= 0 || !f.matches(s) {
 			continue
 		}
 		deltas.add(s.tid, s.offsetNanos, s.offsetNanos+s.durationNanos)
@@ -93,7 +94,7 @@ func (deltas intervalDeltas) index() *spanIndex {
 		for t := range d {
 			bounds = append(bounds, t)
 		}
-		sort.Slice(bounds, func(i, j int) bool { return bounds[i] < bounds[j] })
+		slices.Sort(bounds)
 		depth := make([]int, len(bounds))
 		open := 0
 		for i, t := range bounds {

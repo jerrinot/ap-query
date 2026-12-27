@@ -7,7 +7,6 @@ import (
 	"math"
 	"os"
 	"regexp"
-	"sort"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -22,8 +21,8 @@ func newScriptCmd() *cobra.Command {
 		Use:                "script [flags] <file>",
 		Short:              "Starlark scripting for custom analysis",
 		DisableFlagParsing: true,
-		Run: func(cmd *cobra.Command, args []string) {
-			cmdScript(args)
+		RunE: func(cmd *cobra.Command, args []string) error {
+			return cmdScript(args)
 		},
 	}
 }
@@ -31,7 +30,7 @@ func newScriptCmd() *cobra.Command {
 //go:embed script_help.txt
 var scriptHelpText string
 
-// scriptExitCode is returned by cmdScript to indicate the script's exit status.
+// scriptExitCode is returned internally by fail() to propagate exit code 1.
 type scriptExitCode struct {
 	code int
 }
@@ -40,11 +39,11 @@ func (e *scriptExitCode) Error() string {
 	return fmt.Sprintf("exit code %d", e.code)
 }
 
-func cmdScript(args []string) {
+func cmdScript(args []string) error {
 	for _, a := range args {
 		if a == "-h" || a == "--help" {
 			fmt.Print(scriptHelpText)
-			return
+			return nil
 		}
 		if a == "--" {
 			break
@@ -56,8 +55,7 @@ func cmdScript(args []string) {
 	var scriptArgs []string
 	timeout := 30 * time.Second
 
-	i := 0
-	for i < len(args) {
+	for i := 0; i < len(args); {
 		a := args[i]
 		if a == "--" {
 			scriptArgs = args[i+1:]
@@ -66,20 +64,20 @@ func cmdScript(args []string) {
 		switch a {
 		case "-c":
 			if i+1 >= len(args) {
-				fmt.Fprintln(os.Stderr, "error: -c requires a script string")
-				os.Exit(2)
+				return &exitError{code: 2, msg: "-c requires a script string"}
 			}
 			inline = args[i+1]
 			i += 2
 		case "--timeout":
 			if i+1 >= len(args) {
-				fmt.Fprintln(os.Stderr, "error: --timeout requires a duration value")
-				os.Exit(2)
+				return &exitError{code: 2, msg: "--timeout requires a duration value"}
 			}
 			d, err := time.ParseDuration(args[i+1])
 			if err != nil {
-				fmt.Fprintf(os.Stderr, "error: invalid --timeout value %q: %v\n", args[i+1], err)
-				os.Exit(2)
+				return &exitError{code: 2, msg: fmt.Sprintf("invalid --timeout value %q: %v", args[i+1], err)}
+			}
+			if d <= 0 {
+				return &exitError{code: 2, msg: fmt.Sprintf("--timeout must be positive (got %q)", args[i+1])}
 			}
 			timeout = d
 			i += 2
@@ -88,21 +86,19 @@ func cmdScript(args []string) {
 				scriptFile = a
 				i++
 			} else {
-				fmt.Fprintf(os.Stderr, "error: unexpected argument %q\n", a)
-				os.Exit(2)
+				return &exitError{code: 2, msg: fmt.Sprintf("unexpected argument %q", a)}
 			}
 		}
 	}
 
 	if inline == "" && scriptFile == "" {
-		fmt.Fprintln(os.Stderr, "error: script command requires -c '<code>' or a script file")
-		os.Exit(2)
+		return &exitError{code: 2, msg: "script command requires -c '<code>' or a script file"}
 	}
 
-	code := runScript(inline, scriptFile, scriptArgs, timeout)
-	if code != 0 {
-		os.Exit(code)
+	if code := runScript(inline, scriptFile, scriptArgs, timeout); code != 0 {
+		return &exitError{code: code}
 	}
+	return nil
 }
 
 type extraPredeclared struct {
@@ -123,16 +119,13 @@ func runScript(inline, scriptFile string, scriptArgs []string, timeout time.Dura
 		Recursion:       true,
 	}
 
-	// Build ARGS list.
 	argsElems := make([]starlark.Value, len(scriptArgs))
 	for i, a := range scriptArgs {
 		argsElems[i] = starlark.String(a)
 	}
-	argsList := starlark.NewList(argsElems)
 
-	// Pre-declared globals.
 	predeclared := starlark.StringDict{
-		"ARGS":     argsList,
+		"ARGS":     starlark.NewList(argsElems),
 		"fail":     starlark.NewBuiltin("fail", builtinFail),
 		"warn":     starlark.NewBuiltin("warn", builtinWarn),
 		"open":     starlark.NewBuiltin("open", builtinOpen),
@@ -155,7 +148,6 @@ func runScript(inline, scriptFile string, scriptArgs []string, timeout time.Dura
 		},
 	}
 
-	// Set up timeout.
 	timer := time.AfterFunc(timeout, func() {
 		thread.Cancel("script timed out")
 	})
@@ -202,11 +194,7 @@ func builtinWarn(_ *starlark.Thread, b *starlark.Builtin, args starlark.Tuple, k
 }
 
 func builtinOpen(_ *starlark.Thread, b *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
-	var path string
-	var event string
-	var start string
-	var end string
-	var thread string
+	var path, event, start, end, thread string
 	if err := starlark.UnpackArgs(b.Name(), args, kwargs,
 		"path", &path,
 		"event?", &event,
@@ -221,30 +209,39 @@ func builtinOpen(_ *starlark.Thread, b *starlark.Builtin, args starlark.Tuple, k
 	if event == "" {
 		event = "cpu"
 	}
-	if !isKnownEventType(event) {
-		format := detectFormat(path)
-		if format == formatCollapsed && path != "-" {
-			return nil, fmt.Errorf("open: unknown event type %q (valid: %s)", event, validEventTypesString())
-		}
+	format := detectFormat(path)
+	if !isKnownEventType(event) && format == formatCollapsed && path != "-" {
+		return nil, fmt.Errorf("open: unknown event type %q (valid: %s)", event, validEventTypesString())
 	}
 
-	format := detectFormat(path)
+	openPprof := func(parsed *parsedProfile, source string) (starlark.Value, error) {
+		if start != "" || end != "" {
+			return nil, fmt.Errorf("open: start/end not supported for pprof (no per-sample timestamps)")
+		}
+		event, _ = resolveEventType(event, eventExplicit, parsed.eventCounts)
+		if err := validateOpenEvent(parsed.eventCounts, event, source); err != nil {
+			return nil, err
+		}
+		return openProfileResult(parsed, event, thread, path), nil
+	}
+
 	switch format {
 	case formatJFR:
 		window, err := parseDurationWindow("start", start, "end", end)
 		if err != nil {
-			return nil, fmt.Errorf("open: %v", err)
+			return nil, fmt.Errorf("open: %w", err)
 		}
 		opts := parseOpts{
-			fromNanos:         window.fromNanos,
-			toNanos:           window.toNanos,
 			collectTimestamps: window.specified,
 			warnLargeCount:    true,
+		}
+		if window.specified {
+			opts.window = &window
 		}
 
 		parsed, err := parseJFRData(path, allEventTypes(), opts)
 		if err != nil {
-			return nil, fmt.Errorf("open: %v", err)
+			return nil, fmt.Errorf("open: %w", err)
 		}
 
 		// A short recording can contain user events without a single stack
@@ -265,79 +262,48 @@ func builtinOpen(_ *starlark.Thread, b *starlark.Builtin, args starlark.Tuple, k
 		}
 		profile := openProfileResult(parsed, event, thread, path)
 		profile.userThread = thread
-		if start != "" || end != "" {
-			scopeStart := int64(0)
-			if opts.fromNanos >= 0 {
-				scopeStart = opts.fromNanos
-			}
+		if window.specified {
+			scopeStart := max(window.fromNanos, 0)
 			scopeEnd := parsed.spanNanos
-			if opts.toNanos >= 0 {
-				scopeEnd = opts.toNanos
+			if window.toNanos >= 0 {
+				scopeEnd = window.toNanos
 			}
 			if parsed.spanNanos > 0 {
-				if scopeStart > parsed.spanNanos {
-					scopeStart = parsed.spanNanos
-				}
-				if scopeEnd > parsed.spanNanos {
-					scopeEnd = parsed.spanNanos
-				}
-			} else if scopeEnd < 0 {
-				scopeEnd = 0
+				scopeStart = min(scopeStart, parsed.spanNanos)
+				scopeEnd = min(scopeEnd, parsed.spanNanos)
 			}
-			if scopeEnd < scopeStart {
-				scopeEnd = scopeStart
-			}
+			scopeEnd = max(scopeEnd, scopeStart)
 			profile.setScope(scopeStart, scopeEnd-scopeStart)
 		}
 		return profile, nil
 
 	case formatPprof:
-		if start != "" || end != "" {
-			return nil, fmt.Errorf("open: start/end not supported for pprof (no per-sample timestamps)")
-		}
-
 		parsed, err := parsePprofData(path, allEventTypes())
 		if err != nil {
-			return nil, fmt.Errorf("open: %v", err)
+			return nil, fmt.Errorf("open: %w", err)
 		}
-
-		event, _ = resolveEventType(event, eventExplicit, parsed.eventCounts)
-		if err := validateOpenEvent(parsed.eventCounts, event, path); err != nil {
-			return nil, err
-		}
-		return openProfileResult(parsed, event, thread, path), nil
+		return openPprof(parsed, path)
 
 	default:
+		var sf *stackFile
 		if path == "-" {
 			res, err := parseStdin(allEventTypes())
 			if err != nil {
-				return nil, fmt.Errorf("open: %v", err)
+				return nil, fmt.Errorf("open: %w", err)
 			}
 			if res.parsed != nil {
-				// Stdin pprof — apply same validations as file-based pprof.
-				if start != "" || end != "" {
-					return nil, fmt.Errorf("open: start/end not supported for pprof (no per-sample timestamps)")
-				}
-				event, _ = resolveEventType(event, eventExplicit, res.parsed.eventCounts)
-				if err := validateOpenEvent(res.parsed.eventCounts, event, "stdin"); err != nil {
-					return nil, err
-				}
-				return openProfileResult(res.parsed, event, thread, path), nil
+				return openPprof(res.parsed, "stdin")
 			}
-			// Collapsed text stdin — no event metadata exists.
 			if eventExplicit && !isKnownEventType(event) {
 				return nil, fmt.Errorf("open: unknown event type %q (valid: %s)", event, validEventTypesString())
 			}
-			sf := res.sf
-			if thread != "" {
-				sf = sf.filterByThread(thread)
+			sf = res.sf
+		} else {
+			var err error
+			sf, _, err = openInput(path, event)
+			if err != nil {
+				return nil, fmt.Errorf("open: %w", err)
 			}
-			return newStarlarkProfile(sf, nil, event, path), nil
-		}
-		// Collapsed text file.
-		sf, _, err := openInput(path, event)
-		if err != nil {
-			return nil, fmt.Errorf("open: %v", err)
 		}
 		if thread != "" {
 			sf = sf.filterByThread(thread)
@@ -346,24 +312,17 @@ func builtinOpen(_ *starlark.Thread, b *starlark.Builtin, args starlark.Tuple, k
 	}
 }
 
-// validateOpenEvent checks that the requested event exists in eventCounts.
 func validateOpenEvent(eventCounts map[string]int, event, source string) error {
 	if eventCounts[event] > 0 {
 		return nil
 	}
-	available := make([]string, 0, len(eventCounts))
-	for e := range eventCounts {
-		available = append(available, e)
-	}
-	sort.Strings(available)
+	available := sortedEventNames(eventCounts)
 	if len(available) == 0 {
 		return fmt.Errorf("open: no events found in %s", source)
 	}
 	return fmt.Errorf("open: event %q not found in %s (available: %s)", event, source, strings.Join(available, ", "))
 }
 
-// openProfileResult extracts the stackFile for event, applies thread filter,
-// and returns the Starlark profile value.
 func openProfileResult(parsed *parsedProfile, event, thread, path string) *starlarkProfile {
 	sf := parsed.stacksByEvent[event]
 	if sf == nil {
@@ -381,8 +340,7 @@ func builtinEmit(_ *starlark.Thread, b *starlark.Builtin, args starlark.Tuple, k
 		return nil, err
 	}
 	st := stackVal.st
-	tp := threadPrefix(st.thread)
-	fmt.Printf("%s%s %d\n", tp, strings.Join(st.frames, ";"), st.count)
+	fmt.Printf("%s%s %d\n", threadPrefix(st.thread), strings.Join(st.frames, ";"), st.count)
 	return starlark.None, nil
 }
 
@@ -391,11 +349,7 @@ func builtinEmitAll(_ *starlark.Thread, b *starlark.Builtin, args starlark.Tuple
 	if err := starlark.UnpackPositionalArgs(b.Name(), args, kwargs, 1, &profileVal); err != nil {
 		return nil, err
 	}
-	for i := range profileVal.sf.stacks {
-		st := &profileVal.sf.stacks[i]
-		tp := threadPrefix(st.thread)
-		fmt.Printf("%s%s %d\n", tp, strings.Join(st.frames, ";"), st.count)
-	}
+	cmdCollapse(profileVal.sf)
 	return starlark.None, nil
 }
 
@@ -406,7 +360,7 @@ func builtinMatch(_ *starlark.Thread, b *starlark.Builtin, args starlark.Tuple, 
 	}
 	re, err := regexp.Compile(pattern)
 	if err != nil {
-		return nil, fmt.Errorf("match: invalid regex %q: %v", pattern, err)
+		return nil, fmt.Errorf("match: invalid regex %q: %w", pattern, err)
 	}
 	return starlark.Bool(re.MatchString(s)), nil
 }
@@ -425,7 +379,7 @@ func builtinDiff(_ *starlark.Thread, b *starlark.Builtin, args starlark.Tuple, k
 	); err != nil {
 		return nil, err
 	}
-	return computeScriptDiff(a.sf, bProf.sf, minDelta, top, fqn), nil
+	return &starlarkDiff{result: computeDiff(a.sf, bProf.sf, minDelta, top, fqn)}, nil
 }
 
 func builtinRound(_ *starlark.Thread, b *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
@@ -438,12 +392,7 @@ func builtinRound(_ *starlark.Thread, b *starlark.Builtin, args starlark.Tuple, 
 	if !ok {
 		return nil, fmt.Errorf("round: x must be a number, got %s", xVal.Type())
 	}
-	if decimals < 0 {
-		decimals = 0
-	}
-	if decimals > 15 {
-		decimals = 15
-	}
+	decimals = min(max(decimals, 0), 15)
 	mult := math.Pow(10, float64(decimals))
 	return starlark.Float(math.Round(x*mult) / mult), nil
 }

@@ -37,6 +37,52 @@ func (s *singleAssignStringValue) Type() string {
 	return "string"
 }
 
+type diffSide struct {
+	path        string
+	parsed      *parsedProfile // non-nil for JFR/pprof
+	collapsedSF *stackFile     // non-nil for collapsed stdin
+}
+
+func parseDiffSide(path string, eventsToParse map[string]struct{}) (diffSide, error) {
+	if path == "-" {
+		res, err := parseStdin(eventsToParse)
+		if err != nil {
+			return diffSide{}, err
+		}
+		if res.parsed != nil {
+			return diffSide{path: path, parsed: res.parsed}, nil
+		}
+		return diffSide{path: path, collapsedSF: res.sf}, nil
+	}
+	p, err := parseStructuredProfile(path, eventsToParse)
+	if err != nil {
+		return diffSide{}, err
+	}
+	return diffSide{path: path, parsed: p}, nil
+}
+
+func (s diffSide) eventCounts() map[string]int {
+	if s.parsed != nil {
+		return s.parsed.eventCounts
+	}
+	return nil
+}
+
+func (s diffSide) stackFile(eventType string) (*stackFile, error) {
+	switch {
+	case s.parsed != nil:
+		if sf := s.parsed.stacksByEvent[eventType]; sf != nil {
+			return sf, nil
+		}
+		return &stackFile{}, nil
+	case s.collapsedSF != nil:
+		return s.collapsedSF, nil
+	default:
+		sf, _, err := openInput(s.path, eventType)
+		return sf, err
+	}
+}
+
 func newDiffCmd() *cobra.Command {
 	var event string
 	var thread string
@@ -84,141 +130,7 @@ func newDiffCmd() *cobra.Command {
 			if windowMode {
 				return fmt.Errorf("--from/--to/--vs-from/--vs-to can only be used with single-file diff mode")
 			}
-
-			beforePath := args[0]
-			afterPath := args[1]
-
-			eventExplicit := event != ""
-			eventType := event
-			if eventType == "" {
-				eventType = "cpu"
-			}
-			if !isKnownEventType(eventType) {
-				// For collapsed text files, reject unknown events immediately
-				// (no event metadata to discover dynamically).
-				beforeFmt := detectFormat(beforePath)
-				afterFmt := detectFormat(afterPath)
-				if (beforeFmt == formatCollapsed && beforePath != "-") &&
-					(afterFmt == formatCollapsed && afterPath != "-") {
-					return fmt.Errorf("unknown event type %q (valid: %s)", eventType, validEventTypesString())
-				}
-			}
-
-			eventsToParse := allEventTypes()
-			if eventExplicit {
-				eventsToParse = singleEventType(eventType)
-			}
-
-			// Parse each side for metadata. Structured formats (JFR/pprof)
-			// yield a parsedProfile with eventCounts for event resolution.
-			// Stdin is parsed eagerly (can only be read once).
-			type diffSide struct {
-				parsed      *parsedProfile // non-nil for JFR/pprof
-				collapsedSF *stackFile     // non-nil for collapsed stdin
-			}
-			parseSide := func(path string) (diffSide, error) {
-				if path == "-" {
-					res, err := parseStdin(eventsToParse)
-					if err != nil {
-						return diffSide{}, err
-					}
-					if res.parsed != nil {
-						return diffSide{parsed: res.parsed}, nil
-					}
-					return diffSide{collapsedSF: res.sf}, nil
-				}
-				p, err := parseStructuredProfile(path, eventsToParse)
-				if err != nil {
-					return diffSide{}, err
-				}
-				if p != nil {
-					return diffSide{parsed: p}, nil
-				}
-				return diffSide{}, nil
-			}
-
-			beforeSide, err := parseSide(beforePath)
-			if err != nil {
-				return err
-			}
-			afterSide, err := parseSide(afterPath)
-			if err != nil {
-				return err
-			}
-
-			var beforeEventCounts, afterEventCounts map[string]int
-			if beforeSide.parsed != nil {
-				beforeEventCounts = beforeSide.parsed.eventCounts
-			}
-			if afterSide.parsed != nil {
-				afterEventCounts = afterSide.parsed.eventCounts
-			}
-			eventType, eventReason := resolveEventTypeForDiff(eventType, eventExplicit, beforeEventCounts, afterEventCounts)
-
-			// Post-parse validation: reject explicitly-requested unknown events
-			// that were not found in either side with metadata.
-			if eventExplicit && !isKnownEventType(eventType) {
-				hasBefore := beforeEventCounts != nil && beforeEventCounts[eventType] > 0
-				hasAfter := afterEventCounts != nil && afterEventCounts[eventType] > 0
-				if !hasBefore && !hasAfter {
-					// Collect available events from whichever side has metadata.
-					available := make(map[string]struct{})
-					for e := range beforeEventCounts {
-						available[e] = struct{}{}
-					}
-					for e := range afterEventCounts {
-						available[e] = struct{}{}
-					}
-					names := make([]string, 0, len(available))
-					for e := range available {
-						names = append(names, e)
-					}
-					sort.Strings(names)
-					if len(names) == 0 {
-						return fmt.Errorf("event %q not found (no events in files)", eventType)
-					}
-					return fmt.Errorf("event %q not found (available: %s)", eventType, strings.Join(names, ", "))
-				}
-			}
-
-			var before *stackFile
-			switch {
-			case beforeSide.parsed != nil:
-				before = beforeSide.parsed.stacksByEvent[eventType]
-				if before == nil {
-					before = &stackFile{}
-				}
-			case beforeSide.collapsedSF != nil:
-				before = beforeSide.collapsedSF
-			default:
-				before, _, err = openInput(beforePath, eventType)
-				if err != nil {
-					return err
-				}
-			}
-
-			var after *stackFile
-			switch {
-			case afterSide.parsed != nil:
-				after = afterSide.parsed.stacksByEvent[eventType]
-				if after == nil {
-					after = &stackFile{}
-				}
-			case afterSide.collapsedSF != nil:
-				after = afterSide.collapsedSF
-			default:
-				after, _, err = openInput(afterPath, eventType)
-				if err != nil {
-					return err
-				}
-			}
-			if thread != "" {
-				before = before.filterByThread(thread)
-				after = after.filterByThread(thread)
-			}
-			printEventSelectionForDiff(eventType, eventReason, beforeEventCounts, afterEventCounts)
-			cmdDiff(before, after, minDelta, top, fqn)
-			return nil
+			return runTwoFileDiff(args[0], args[1], event, thread, minDelta, top, fqn)
 		},
 	}
 	cmd.Flags().StringVarP(&event, "event", "e", "", "Event type: cpu, wall, alloc, lock, or hardware counter name (default: cpu)")
@@ -233,6 +145,79 @@ func newDiffCmd() *cobra.Command {
 	return cmd
 }
 
+func runTwoFileDiff(beforePath, afterPath, event, thread string, minDelta float64, top int, fqn bool) error {
+	eventExplicit := event != ""
+	eventType := event
+	if eventType == "" {
+		eventType = "cpu"
+	}
+	if !isKnownEventType(eventType) {
+		beforeFmt := detectFormat(beforePath)
+		afterFmt := detectFormat(afterPath)
+		if (beforeFmt == formatCollapsed && beforePath != "-") &&
+			(afterFmt == formatCollapsed && afterPath != "-") {
+			return fmt.Errorf("unknown event type %q (valid: %s)", eventType, validEventTypesString())
+		}
+	}
+
+	eventsToParse := allEventTypes()
+	if eventExplicit {
+		eventsToParse = singleEventType(eventType)
+	}
+
+	beforeSide, err := parseDiffSide(beforePath, eventsToParse)
+	if err != nil {
+		return err
+	}
+	afterSide, err := parseDiffSide(afterPath, eventsToParse)
+	if err != nil {
+		return err
+	}
+
+	beforeEventCounts := beforeSide.eventCounts()
+	afterEventCounts := afterSide.eventCounts()
+	eventType, eventReason := resolveEventTypeForDiff(eventType, eventExplicit, beforeEventCounts, afterEventCounts)
+
+	if eventExplicit && !isKnownEventType(eventType) {
+		combined := combineEventCounts(beforeEventCounts, afterEventCounts)
+		if combined[eventType] == 0 {
+			return eventNotFoundError(eventType, combined, "no events in files")
+		}
+	}
+
+	before, err := beforeSide.stackFile(eventType)
+	if err != nil {
+		return err
+	}
+	after, err := afterSide.stackFile(eventType)
+	if err != nil {
+		return err
+	}
+	if thread != "" {
+		before = before.filterByThread(thread)
+		after = after.filterByThread(thread)
+	}
+	printEventSelectionForDiff(eventType, eventReason, beforeEventCounts, afterEventCounts)
+	cmdDiff(before, after, minDelta, top, fqn)
+	return nil
+}
+
+func filterTimedWindow(timedByEvent map[string][]timedEvent, w durationWindow) map[string][]timedEvent {
+	out := make(map[string][]timedEvent, len(timedByEvent))
+	for eventType, events := range timedByEvent {
+		var matched []timedEvent
+		for i := range events {
+			if w.contains(events[i].offsetNanos) {
+				matched = append(matched, events[i])
+			}
+		}
+		if len(matched) > 0 {
+			out[eventType] = matched
+		}
+	}
+	return out
+}
+
 func runSingleFileWindowDiff(path string, beforeWindow, afterWindow durationWindow, event, thread string, minDelta float64, top int, fqn bool) error {
 	eventExplicit := event != ""
 	eventType := event
@@ -245,60 +230,37 @@ func runSingleFileWindowDiff(path string, beforeWindow, afterWindow durationWind
 		eventsToParse = singleEventType(eventType)
 	}
 
-	parseWindow := func(w durationWindow) (*parsedProfile, map[string]int, error) {
-		parsed, err := parseJFRData(path, eventsToParse, parseOpts{
-			collectTimestamps: true,
-			fromNanos:         w.fromNanos,
-			toNanos:           w.toNanos,
-		})
-		if err != nil {
-			return nil, nil, err
-		}
-		return parsed, eventCountsFromTimedEvents(parsed.timedEvents), nil
+	// Parse the JFR once over the bounding interval of both windows.
+	minFrom := int64(-1)
+	if beforeWindow.fromNanos >= 0 && afterWindow.fromNanos >= 0 {
+		minFrom = min(beforeWindow.fromNanos, afterWindow.fromNanos)
+	}
+	maxTo := int64(-1)
+	if beforeWindow.toNanos >= 0 && afterWindow.toNanos >= 0 {
+		maxTo = max(beforeWindow.toNanos, afterWindow.toNanos)
 	}
 
-	beforeParsed, beforeEventCounts, err := parseWindow(beforeWindow)
+	parsed, err := parseJFRData(path, eventsToParse, parseOpts{
+		collectTimestamps: true,
+		window:            &durationWindow{fromNanos: minFrom, toNanos: maxTo},
+	})
 	if err != nil {
 		return err
 	}
-	afterParsed, afterEventCounts, err := parseWindow(afterWindow)
-	if err != nil {
-		return err
-	}
+
+	beforeTimed := filterTimedWindow(parsed.timedEvents, beforeWindow)
+	afterTimed := filterTimedWindow(parsed.timedEvents, afterWindow)
+	beforeEventCounts := eventCountsFromTimedEvents(beforeTimed)
+	afterEventCounts := eventCountsFromTimedEvents(afterTimed)
 
 	eventType, eventReason := resolveEventTypeForDiff(eventType, eventExplicit, beforeEventCounts, afterEventCounts)
 
-	if eventExplicit && !isKnownEventType(eventType) {
-		hasBefore := beforeParsed.eventCounts != nil && beforeParsed.eventCounts[eventType] > 0
-		hasAfter := afterParsed.eventCounts != nil && afterParsed.eventCounts[eventType] > 0
-		if !hasBefore && !hasAfter {
-			available := make(map[string]struct{})
-			for e := range beforeParsed.eventCounts {
-				available[e] = struct{}{}
-			}
-			for e := range afterParsed.eventCounts {
-				available[e] = struct{}{}
-			}
-			names := make([]string, 0, len(available))
-			for e := range available {
-				names = append(names, e)
-			}
-			sort.Strings(names)
-			if len(names) == 0 {
-				return fmt.Errorf("event %q not found (no events in file)", eventType)
-			}
-			return fmt.Errorf("event %q not found (available: %s)", eventType, strings.Join(names, ", "))
-		}
+	if eventExplicit && !isKnownEventType(eventType) && parsed.eventCounts[eventType] == 0 {
+		return eventNotFoundError(eventType, parsed.eventCounts, "no events in file")
 	}
 
-	before := beforeParsed.stacksByEvent[eventType]
-	if before == nil {
-		before = &stackFile{}
-	}
-	after := afterParsed.stacksByEvent[eventType]
-	if after == nil {
-		after = &stackFile{}
-	}
+	before := buildStackFileFromTimed(beforeTimed[eventType])
+	after := buildStackFileFromTimed(afterTimed[eventType])
 
 	if thread != "" {
 		before = before.filterByThread(thread)
@@ -310,23 +272,9 @@ func runSingleFileWindowDiff(path string, beforeWindow, afterWindow durationWind
 	return nil
 }
 
-func eventCountsFromTimedEvents(timedByEvent map[string][]timedEvent) map[string]int {
-	counts := make(map[string]int)
-	for eventType, events := range timedByEvent {
-		total := 0
-		for i := range events {
-			total += events[i].weight
-		}
-		if total > 0 {
-			counts[eventType] = total
-		}
-	}
-	return counts
-}
-
 func selfPcts(sf *stackFile, fqn bool) map[string]float64 {
 	counts := selfCounts(sf, fqn)
-	pcts := make(map[string]float64)
+	pcts := make(map[string]float64, len(counts))
 	if sf.totalSamples > 0 {
 		for name, c := range counts {
 			pcts[name] = pctOf(c, sf.totalSamples)
@@ -335,93 +283,168 @@ func selfPcts(sf *stackFile, fqn bool) map[string]float64 {
 	return pcts
 }
 
-func cmdDiff(before, after *stackFile, minDelta float64, top int, fqn bool) {
+type diffEntry struct {
+	name   string
+	fqn    string
+	before float64
+	after  float64
+	delta  float64
+}
+
+type diffResult struct {
+	regressions  []diffEntry
+	improvements []diffEntry
+	added        []diffEntry
+	removed      []diffEntry
+	all          []diffEntry
+}
+
+func computeDiff(before, after *stackFile, minDelta float64, top int, fqn bool) diffResult {
 	beforePct := selfPcts(before, fqn)
 	afterPct := selfPcts(after, fqn)
 
-	allMethods := make(map[string]bool)
-	for m := range beforePct {
-		allMethods[m] = true
-	}
-	for m := range afterPct {
-		allMethods[m] = true
-	}
-
-	type diffEntry struct {
-		name   string
-		before float64
-		after  float64
-		delta  float64
-	}
-
-	var regressions, improvements, newMethods, goneMethods []diffEntry
-
-	for m := range allMethods {
-		b := beforePct[m]
-		a := afterPct[m]
-		delta := a - b
-
-		_, inBefore := beforePct[m]
-		_, inAfter := afterPct[m]
-
-		if inBefore && inAfter {
-			if math.Abs(delta) < minDelta {
-				continue
+	var fqnByShort map[string]string
+	if !fqn {
+		beforeFQN := selfPcts(before, true)
+		afterFQN := selfPcts(after, true)
+		bestWeight := make(map[string]float64)
+		fqnByShort = make(map[string]string)
+		record := func(rawFQN string, weight float64) {
+			short := shortName(rawFQN)
+			prev, exists := fqnByShort[short]
+			if !exists || weight > bestWeight[short] || (weight == bestWeight[short] && rawFQN < prev) {
+				fqnByShort[short] = rawFQN
+				bestWeight[short] = weight
 			}
-			if delta > 0 {
-				regressions = append(regressions, diffEntry{m, b, a, delta})
-			} else {
-				improvements = append(improvements, diffEntry{m, b, a, delta})
+		}
+		for f, p := range beforeFQN {
+			record(f, p+afterFQN[f])
+		}
+		for f, p := range afterFQN {
+			if _, seen := beforeFQN[f]; !seen {
+				record(f, p)
 			}
-		} else if !inBefore && inAfter {
-			if a < minDelta {
-				continue
-			}
-			newMethods = append(newMethods, diffEntry{m, 0, a, a})
-		} else if inBefore && !inAfter {
-			if b < minDelta {
-				continue
-			}
-			goneMethods = append(goneMethods, diffEntry{m, b, 0, -b})
 		}
 	}
 
-	sort.Slice(regressions, func(i, j int) bool { return regressions[i].delta > regressions[j].delta })
-	sort.Slice(improvements, func(i, j int) bool { return improvements[i].delta < improvements[j].delta })
-	sort.Slice(newMethods, func(i, j int) bool { return newMethods[i].after > newMethods[j].after })
-	sort.Slice(goneMethods, func(i, j int) bool { return goneMethods[i].before > goneMethods[j].before })
+	allMethods := make(map[string]struct{}, len(beforePct)+len(afterPct))
+	for m := range beforePct {
+		allMethods[m] = struct{}{}
+	}
+	for m := range afterPct {
+		allMethods[m] = struct{}{}
+	}
 
-	regressions = regressions[:truncate(len(regressions), top)]
-	improvements = improvements[:truncate(len(improvements), top)]
-	newMethods = newMethods[:truncate(len(newMethods), top)]
-	goneMethods = goneMethods[:truncate(len(goneMethods), top)]
+	var res diffResult
+	for m := range allMethods {
+		b, inBefore := beforePct[m]
+		a, inAfter := afterPct[m]
+		delta := a - b
 
+		entryFQN := m
+		if !fqn {
+			if f := fqnByShort[m]; f != "" {
+				entryFQN = f
+			}
+		}
+
+		switch {
+		case inBefore && inAfter:
+			if math.Abs(delta) < minDelta {
+				continue
+			}
+			entry := diffEntry{name: m, fqn: entryFQN, before: b, after: a, delta: delta}
+			res.all = append(res.all, entry)
+			if delta > 0 {
+				res.regressions = append(res.regressions, entry)
+			} else {
+				res.improvements = append(res.improvements, entry)
+			}
+		case inAfter:
+			if a < minDelta {
+				continue
+			}
+			entry := diffEntry{name: m, fqn: entryFQN, before: 0, after: a, delta: a}
+			res.added = append(res.added, entry)
+			res.all = append(res.all, entry)
+		case inBefore:
+			if b < minDelta {
+				continue
+			}
+			entry := diffEntry{name: m, fqn: entryFQN, before: b, after: 0, delta: -b}
+			res.removed = append(res.removed, entry)
+			res.all = append(res.all, entry)
+		}
+	}
+
+	sort.Slice(res.regressions, func(i, j int) bool {
+		if res.regressions[i].delta != res.regressions[j].delta {
+			return res.regressions[i].delta > res.regressions[j].delta
+		}
+		return res.regressions[i].name < res.regressions[j].name
+	})
+	sort.Slice(res.improvements, func(i, j int) bool {
+		if res.improvements[i].delta != res.improvements[j].delta {
+			return res.improvements[i].delta < res.improvements[j].delta
+		}
+		return res.improvements[i].name < res.improvements[j].name
+	})
+	sort.Slice(res.added, func(i, j int) bool {
+		if res.added[i].after != res.added[j].after {
+			return res.added[i].after > res.added[j].after
+		}
+		return res.added[i].name < res.added[j].name
+	})
+	sort.Slice(res.removed, func(i, j int) bool {
+		if res.removed[i].before != res.removed[j].before {
+			return res.removed[i].before > res.removed[j].before
+		}
+		return res.removed[i].name < res.removed[j].name
+	})
+	sort.Slice(res.all, func(i, j int) bool {
+		ai, aj := math.Abs(res.all[i].delta), math.Abs(res.all[j].delta)
+		if ai != aj {
+			return ai > aj
+		}
+		return res.all[i].name < res.all[j].name
+	})
+
+	res.regressions = res.regressions[:truncate(len(res.regressions), top)]
+	res.improvements = res.improvements[:truncate(len(res.improvements), top)]
+	res.added = res.added[:truncate(len(res.added), top)]
+	res.removed = res.removed[:truncate(len(res.removed), top)]
+	res.all = res.all[:truncate(len(res.all), top)]
+	return res
+}
+
+func cmdDiff(before, after *stackFile, minDelta float64, top int, fqn bool) {
+	res := computeDiff(before, after, minDelta, top, fqn)
 	anyOutput := false
 
-	if len(regressions) > 0 {
+	if len(res.regressions) > 0 {
 		fmt.Println("REGRESSION")
-		for _, e := range regressions {
+		for _, e := range res.regressions {
 			fmt.Printf("  %-50s %5.1f%% -> %5.1f%%  (+%.1f%%)\n", e.name, e.before, e.after, e.delta)
 		}
 		anyOutput = true
 	}
-	if len(improvements) > 0 {
+	if len(res.improvements) > 0 {
 		fmt.Println("IMPROVEMENT")
-		for _, e := range improvements {
+		for _, e := range res.improvements {
 			fmt.Printf("  %-50s %5.1f%% -> %5.1f%%  (%.1f%%)\n", e.name, e.before, e.after, e.delta)
 		}
 		anyOutput = true
 	}
-	if len(newMethods) > 0 {
+	if len(res.added) > 0 {
 		fmt.Println("NEW")
-		for _, e := range newMethods {
+		for _, e := range res.added {
 			fmt.Printf("  %-50s %.1f%%\n", e.name, e.after)
 		}
 		anyOutput = true
 	}
-	if len(goneMethods) > 0 {
+	if len(res.removed) > 0 {
 		fmt.Println("GONE")
-		for _, e := range goneMethods {
+		for _, e := range res.removed {
 			fmt.Printf("  %-50s %.1f%%\n", e.name, e.before)
 		}
 		anyOutput = true

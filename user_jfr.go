@@ -57,7 +57,7 @@ func (c *userCollector) add(p *parser.Parser, origin int64) error {
 	}
 	h := p.ChunkHeader()
 	e := userEvent{
-		offsetNanos: spanTicksToNanos(record.StartTime, h.StartTicks, h.StartNanos, uint64(origin), h.TicksPerSecond),
+		offsetNanos: ticksToNanos(record.StartTime, h.StartTicks, h.StartNanos, uint64(origin), h.TicksPerSecond),
 		tid:         uint64(record.EventThread),
 		name:        name,
 		data:        record.Data,

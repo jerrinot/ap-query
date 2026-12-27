@@ -1,13 +1,11 @@
-// ap-query: analyze async-profiler profiles (JFR or collapsed text).
+// ap-query: analyze profiling recordings (JFR, pprof, or collapsed text).
 //
 // Usage:
 //
 //	ap-query <command> [flags] <file>
 //
-// Input: .jfr/.jfr.gz → JFR binary; .pb.gz/.pprof → pprof protobuf;
+// Input: .jfr/.jfr.gz → JFR binary; .pb.gz/.pb/.pprof → pprof protobuf;
 // all other files → collapsed text; stdin (-) → auto-detect (binary = pprof, text = collapsed).
-//
-// Commands: hot, tree, trace, callers, threads, filter, events, collapse, diff, lines, info, timeline, script
 package main
 
 import (
@@ -17,13 +15,13 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"os"
 	"path/filepath"
 	"runtime"
-	"sort"
 	"strings"
 	"time"
 
@@ -31,6 +29,15 @@ import (
 )
 
 var version = "dev"
+
+// exitError lets subcommands request a specific exit status (e.g. script fail=1, error=2)
+// without calling os.Exit directly.
+type exitError struct {
+	code int
+	msg  string // empty when stderr was already written
+}
+
+func (e *exitError) Error() string { return e.msg }
 
 // ---------------------------------------------------------------------------
 // Shared preprocessing
@@ -41,30 +48,34 @@ type profileContext struct {
 	parsed        *parsedProfile // nil for collapsed input
 	hasMetadata   bool
 	eventType     string
-	eventExplicit bool
 	eventCounts   map[string]int
-	eventReason   eventSelectionReason
 	fromNanos     int64
 	toNanos       int64
 	spanNanos     int64
-	stacksByEvent map[string]*stackFile // for info cross-event summary
+	stacksByEvent map[string]*stackFile // populated only when needCrossEvent is set
 }
 
 type preprocessOpts struct {
-	during       string
-	duringMin    string
-	where        []string
-	overlays     []string
-	eventFlag    string
-	thread       string
-	fromStr      string
-	toStr        string
-	noIdle       bool
-	spanTag      string // --span: keep samples inside spans whose tag matches this regex
-	spanMin      string // --span-min: ... and that lasted at least this long
-	collectSpans bool   // the command needs parsed.spans
-	path         string
-	command      string
+	during              string
+	duringMin           string
+	where               []string
+	overlays            []string
+	eventFlag           string
+	thread              string
+	fromStr             string
+	toStr               string
+	noIdle              bool
+	spanTag             string // --span: keep samples inside spans whose tag matches this regex
+	spanMin             string // --span-min: ... and that lasted at least this long
+	collectSpans        bool   // the command needs parsed.spans
+	countUsers          bool   // collect user event counts (info)
+	needTimed           bool   // force per-sample timestamp collection (timeline, spans)
+	needCrossEvent      bool   // populate stacksByEvent for CPU vs WALL summary (info)
+	skipStackFilters    bool   // command filters timedEvents itself (timeline, spans)
+	quietEventSelection bool   // suppress stderr event-selection banner (info, timeline)
+	quietWindow         bool   // suppress stderr window/span banners (timeline)
+	requireJFRMsg       string // non-empty rejects non-JFR input with this error message
+	path                string
 }
 
 func preprocessProfile(opts preprocessOpts) (*profileContext, error) {
@@ -80,14 +91,13 @@ func preprocessProfile(opts preprocessOpts) (*profileContext, error) {
 		}
 	}
 
-	// Parse time range.
 	window, err := parseDurationWindow("--from", opts.fromStr, "--to", opts.toStr)
 	if err != nil {
 		return nil, err
 	}
 	fromNanos := window.fromNanos
 	toNanos := window.toNanos
-	needTimed := window.specified
+	needTimed := window.specified || opts.needTimed || opts.collectSpans
 
 	spanFilter, err := parseSpanFilter(opts.spanTag, opts.spanMin)
 	if err != nil {
@@ -109,27 +119,19 @@ func preprocessProfile(opts preprocessOpts) (*profileContext, error) {
 		}
 		needTimed = true
 	}
-	if opts.collectSpans {
-		// the spans command counts samples inside spans, which needs per-sample timestamps
-		needTimed = true
-	}
 
 	path := opts.path
-	cmd := opts.command
+	format := detectFormat(path)
 
-	if cmd == "timeline" && detectFormat(path) != formatJFR {
-		return nil, fmt.Errorf("timeline requires a JFR file (pprof and collapsed text lack per-sample timestamps)")
+	if opts.requireJFRMsg != "" && format != formatJFR {
+		return nil, errors.New(opts.requireJFRMsg)
 	}
 
-	if needTimed && detectFormat(path) != formatJFR {
+	if needTimed && format != formatJFR {
 		fmt.Fprintln(os.Stderr, "warning: --from/--to ignored for non-JFR input (no timestamps)")
 		needTimed = false
 		fromNanos = -1
 		toNanos = -1
-	}
-
-	if cmd == "timeline" {
-		needTimed = true
 	}
 
 	var sf *stackFile
@@ -138,28 +140,25 @@ func preprocessProfile(opts preprocessOpts) (*profileContext, error) {
 	var eventCounts map[string]int
 	eventReason := eventReasonUnknown
 
-	format := detectFormat(path)
+	eventsToParse := allEventTypes()
+	if eventExplicit {
+		eventsToParse = singleEventType(eventType)
+	}
+
 	switch format {
 	case formatJFR:
-		hasMetadata = true
-		eventsToParse := allEventTypes()
-		if eventExplicit {
-			eventsToParse = singleEventType(eventType)
-		}
 		po := parseOpts{
 			warnLargeCount: true,
 			spanFilter:     spanFilter,
 			collectSpans:   opts.collectSpans,
 			during:         during,
-			countUsers:     cmd == "info",
+			countUsers:     opts.countUsers,
 			userTypes:      opts.overlays,
 		}
 		if needTimed {
 			po.collectTimestamps = true
-			po.fromNanos = fromNanos
-			po.toNanos = toNanos
+			po.window = &durationWindow{fromNanos: fromNanos, toNanos: toNanos}
 		}
-		var err error
 		parsed, err = parseJFRData(path, eventsToParse, po)
 		if err != nil {
 			return nil, err
@@ -176,15 +175,31 @@ func preprocessProfile(opts preprocessOpts) (*profileContext, error) {
 		if toNanos >= 0 && parsed.spanNanos > 0 && toNanos > parsed.spanNanos {
 			toNanos = parsed.spanNanos
 		}
-
-		if needTimed && parsed.timedEvents != nil {
-			filteredCounts := make(map[string]int)
-			for et, events := range parsed.timedEvents {
-				for _, e := range events {
-					filteredCounts[et] += e.weight
-				}
+	case formatPprof:
+		parsed, err = parsePprofData(path, eventsToParse)
+		if err != nil {
+			return nil, err
+		}
+	default:
+		if path == "-" {
+			res, err := parseStdin(eventsToParse)
+			if err != nil {
+				return nil, err
 			}
-			eventCounts = filteredCounts
+			parsed = res.parsed
+			sf = res.sf
+		} else {
+			sf, hasMetadata, err = openInput(path, eventType)
+			if err != nil {
+				return nil, err
+			}
+		}
+	}
+
+	if parsed != nil {
+		hasMetadata = true
+		if needTimed && parsed.timedEvents != nil {
+			eventCounts = eventCountsFromTimedEvents(parsed.timedEvents)
 		} else {
 			eventCounts = parsed.eventCounts
 		}
@@ -193,87 +208,25 @@ func preprocessProfile(opts preprocessOpts) (*profileContext, error) {
 		if sf == nil {
 			sf = &stackFile{}
 		}
-	case formatPprof:
-		hasMetadata = true
-		eventsToParse := allEventTypes()
-		if eventExplicit {
-			eventsToParse = singleEventType(eventType)
-		}
-		var err error
-		parsed, err = parsePprofData(path, eventsToParse)
-		if err != nil {
-			return nil, err
-		}
-		eventCounts = parsed.eventCounts
-		eventType, eventReason = resolveEventType(eventType, eventExplicit, eventCounts)
-		sf = parsed.stacksByEvent[eventType]
-		if sf == nil {
-			sf = &stackFile{}
-		}
-	default:
-		if path == "-" {
-			eventsToParse := allEventTypes()
-			if eventExplicit {
-				eventsToParse = singleEventType(eventType)
-			}
-			res, err := parseStdin(eventsToParse)
-			if err != nil {
-				return nil, err
-			}
-			if res.parsed != nil {
-				hasMetadata = true
-				parsed = res.parsed
-				eventCounts = parsed.eventCounts
-				eventType, eventReason = resolveEventType(eventType, eventExplicit, eventCounts)
-				sf = parsed.stacksByEvent[eventType]
-				if sf == nil {
-					sf = &stackFile{}
-				}
-			} else {
-				sf = res.sf
-			}
-		} else {
-			var err error
-			sf, hasMetadata, err = openInput(path, eventType)
-			if err != nil {
-				return nil, err
-			}
-		}
 	}
 
 	// Post-parse validation: reject explicitly-requested unknown events.
-	// For structured formats, check against unfiltered metadata counts
-	// (parsed.eventCounts) so --from/--to windows don't cause false
-	// rejections. For collapsed text (no metadata), unknown events are
-	// always invalid since collapsed format has no event types.
+	// Check unfiltered metadata counts (parsed.eventCounts) so --from/--to
+	// windows don't cause false rejections.
 	if eventExplicit && !isKnownEventType(opts.eventFlag) {
 		validationCounts := eventCounts
 		if parsed != nil {
 			validationCounts = parsed.eventCounts
 		}
 		if validationCounts == nil {
-			// Collapsed text — no event metadata exists.
 			return nil, fmt.Errorf("unknown event type %q (valid: %s)", eventType, validEventTypesString())
 		}
 		if validationCounts[eventType] == 0 {
-			available := make([]string, 0, len(validationCounts))
-			for e := range validationCounts {
-				available = append(available, e)
-			}
-			sort.Strings(available)
-			if len(available) == 0 {
-				return nil, fmt.Errorf("event %q not found (no events in file)", eventType)
-			}
-			return nil, fmt.Errorf("event %q not found (available: %s)", eventType, strings.Join(available, ", "))
+			return nil, eventNotFoundError(eventType, validationCounts, "no events in file")
 		}
 	}
 
-	// timeline and spans work on timed events and apply the thread and idle filters themselves,
-	// the stackFile post-processing below is for the stack-based commands.
-	usesTimedEvents := cmd == "timeline" || cmd == "spans"
-
-	// Thread filter (skipped for timeline — it does its own).
-	if opts.thread != "" && !usesTimedEvents {
+	if opts.thread != "" && !opts.skipStackFilters {
 		totalBefore := sf.totalSamples
 		sf = sf.filterByThread(opts.thread)
 		if totalBefore > 0 {
@@ -282,8 +235,7 @@ func preprocessProfile(opts preprocessOpts) (*profileContext, error) {
 		}
 	}
 
-	// Idle filter (skipped for timeline — it does its own).
-	if opts.noIdle && !usesTimedEvents {
+	if opts.noIdle && !opts.skipStackFilters {
 		totalBefore := sf.totalSamples
 		sf = sf.filterIdle()
 		if totalBefore > 0 {
@@ -292,12 +244,11 @@ func preprocessProfile(opts preprocessOpts) (*profileContext, error) {
 		}
 	}
 
-	// Event selection info (skipped for info, timeline).
-	if hasMetadata && cmd != "info" && cmd != "timeline" {
+	if hasMetadata && !opts.quietEventSelection {
 		printEventSelectionForSingle(eventType, eventReason, eventCounts)
 	}
 
-	if spanFilter != nil && cmd != "timeline" {
+	if spanFilter != nil && !opts.quietWindow {
 		switch {
 		case opts.spanTag != "" && opts.spanMin != "":
 			fmt.Fprintf(os.Stderr, "Spans: tag %s, at least %s\n", opts.spanTag, opts.spanMin)
@@ -308,8 +259,7 @@ func preprocessProfile(opts preprocessOpts) (*profileContext, error) {
 		}
 	}
 
-	// Time window echo (skipped for timeline).
-	if needTimed && cmd != "timeline" {
+	if needTimed && !opts.quietWindow {
 		if fromNanos >= 0 && toNanos >= 0 {
 			fmt.Fprintf(os.Stderr, "Window: %s to %s\n", formatDuration(fromNanos), formatDuration(toNanos))
 		} else if fromNanos >= 0 {
@@ -319,8 +269,7 @@ func preprocessProfile(opts preprocessOpts) (*profileContext, error) {
 		}
 	}
 
-	// Idle hint for wall profiles.
-	if eventType == "wall" && !opts.noIdle && !usesTimedEvents {
+	if eventType == "wall" && !opts.noIdle && !opts.skipStackFilters {
 		idleCount := 0
 		for i := range sf.stacks {
 			st := &sf.stacks[i]
@@ -335,18 +284,15 @@ func preprocessProfile(opts preprocessOpts) (*profileContext, error) {
 		}
 	}
 
-	// Build stacksByEvent for info cross-event summary.
 	var stacksByEvent map[string]*stackFile
-	if parsed != nil {
-		if opts.thread == "" {
-			stacksByEvent = parsed.stacksByEvent
-			if opts.noIdle && stacksByEvent != nil {
-				filtered := make(map[string]*stackFile, len(stacksByEvent))
-				for k, v := range stacksByEvent {
-					filtered[k] = v.filterIdle()
-				}
-				stacksByEvent = filtered
+	if opts.needCrossEvent && parsed != nil && opts.thread == "" {
+		stacksByEvent = parsed.stacksByEvent
+		if opts.noIdle && stacksByEvent != nil {
+			filtered := make(map[string]*stackFile, len(stacksByEvent))
+			for k, v := range stacksByEvent {
+				filtered[k] = v.filterIdle()
 			}
+			stacksByEvent = filtered
 		}
 	}
 
@@ -360,9 +306,7 @@ func preprocessProfile(opts preprocessOpts) (*profileContext, error) {
 		parsed:        parsed,
 		hasMetadata:   hasMetadata,
 		eventType:     eventType,
-		eventExplicit: eventExplicit,
 		eventCounts:   eventCounts,
-		eventReason:   eventReason,
 		fromNanos:     fromNanos,
 		toNanos:       toNanos,
 		spanNanos:     spanNanos,
@@ -408,7 +352,7 @@ func (s *scopeFlags) register(cmd *cobra.Command) {
 	cmd.Flags().StringVar(&s.spanMin, "span-min", "", "Match spans of at least this duration, e.g. 500ms (JFR only)")
 }
 
-func (s *sharedFlags) toOpts(path, command string) preprocessOpts {
+func (s *sharedFlags) toOpts(path string) preprocessOpts {
 	return preprocessOpts{
 		eventFlag: s.event,
 		during:    s.during,
@@ -421,7 +365,6 @@ func (s *sharedFlags) toOpts(path, command string) preprocessOpts {
 		spanTag:   s.span,
 		spanMin:   s.spanMin,
 		path:      path,
-		command:   command,
 	}
 }
 
@@ -490,6 +433,13 @@ Run 'ap-query <command> --help' for command-specific help.`,
 
 func main() {
 	if err := newRootCmd().Execute(); err != nil {
+		var ee *exitError
+		if errors.As(err, &ee) {
+			if ee.msg != "" {
+				fmt.Fprintf(os.Stderr, "error: %s\n", ee.msg)
+			}
+			os.Exit(ee.code)
+		}
 		fmt.Fprintf(os.Stderr, "error: %v\n", err)
 		os.Exit(1)
 	}
@@ -516,139 +466,126 @@ func newUpdateCmd() *cobra.Command {
 		Use:   "update",
 		Short: "Download and install the latest release",
 		Args:  cobra.NoArgs,
-		Run: func(cmd *cobra.Command, args []string) {
-			cmdUpdate(force)
+		RunE: func(cmd *cobra.Command, args []string) error {
+			return cmdUpdate(force)
 		},
 	}
 	cmd.Flags().BoolVar(&force, "force", false, "Force update even for dev/go-install builds")
 	return cmd
 }
 
-// ---------------------------------------------------------------------------
-// version
-// ---------------------------------------------------------------------------
+func resolveSelfExecutable() (string, error) {
+	exe, err := os.Executable()
+	if err != nil {
+		return "", fmt.Errorf("cannot determine executable path: %w", err)
+	}
+	resolved, err := filepath.EvalSymlinks(exe)
+	if err != nil {
+		return "", fmt.Errorf("cannot resolve executable path: %w", err)
+	}
+	return resolved, nil
+}
 
-func printVersion(w *os.File) {
+func fetchLatestReleaseTag(repo string, timeout time.Duration) (string, error) {
+	client := &http.Client{Timeout: timeout}
+	resp, err := client.Get("https://api.github.com/repos/" + repo + "/releases/latest")
+	if err != nil {
+		return "", err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != 200 {
+		return "", fmt.Errorf("GitHub API returned HTTP %d", resp.StatusCode)
+	}
+	var release struct {
+		TagName string `json:"tag_name"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&release); err != nil {
+		return "", err
+	}
+	if release.TagName == "" {
+		return "", fmt.Errorf("empty tag in GitHub response")
+	}
+	return release.TagName, nil
+}
+
+var latestReleaseTag = fetchLatestReleaseTag
+
+func printVersion(w io.Writer) {
 	fmt.Fprintf(w, "ap-query version %s\n", version)
-	latest := checkLatestVersion()
+	latest, _ := latestReleaseTag("jerrinot/ap-query", 3*time.Second)
 	if latest != "" && latest != version && latest != "v"+version {
 		fmt.Fprintf(w, "A newer version is available: %s\n", latest)
 		fmt.Fprintf(w, "  https://github.com/jerrinot/ap-query/releases/latest\n")
 	}
 }
 
-func checkLatestVersion() string {
-	client := &http.Client{Timeout: 3 * time.Second}
-	resp, err := client.Get("https://api.github.com/repos/jerrinot/ap-query/releases/latest")
-	if err != nil {
-		return ""
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode != 200 {
-		return ""
-	}
-	var release struct {
-		TagName string `json:"tag_name"`
-	}
-	if err := json.NewDecoder(resp.Body).Decode(&release); err != nil {
-		return ""
-	}
-	return release.TagName
-}
-
-// ---------------------------------------------------------------------------
-// update
-// ---------------------------------------------------------------------------
-
-func cmdUpdate(force bool) {
+func cmdUpdate(force bool) error {
 	if version == "dev" && !force {
-		fmt.Fprintln(os.Stderr, "error: cannot self-update a dev build; use 'go install' or download a release binary")
-		os.Exit(1)
+		return fmt.Errorf("cannot self-update a dev build; use 'go install' or download a release binary")
 	}
 
-	execPath, err := os.Executable()
+	execPath, err := resolveSelfExecutable()
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "error: cannot determine executable path: %v\n", err)
-		os.Exit(1)
-	}
-	execPath, err = filepath.EvalSymlinks(execPath)
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "error: cannot resolve executable path: %v\n", err)
-		os.Exit(1)
+		return err
 	}
 
 	if isGoInstall(execPath) && !force {
 		fmt.Fprintln(os.Stderr, "It looks like ap-query was installed via 'go install'.")
 		fmt.Fprintln(os.Stderr, "Please update with:  go install github.com/jerrinot/ap-query@latest")
-		return
+		return nil
 	}
 
-	latest := checkLatestVersion()
-	if latest == "" {
-		fmt.Fprintln(os.Stderr, "error: could not check latest version (network error?)")
-		os.Exit(1)
+	latest, err := latestReleaseTag("jerrinot/ap-query", 3*time.Second)
+	if err != nil || latest == "" {
+		return fmt.Errorf("could not check latest version (network error?)")
 	}
 
-	currentNorm := strings.TrimPrefix(version, "v")
-	latestNorm := strings.TrimPrefix(latest, "v")
-	if currentNorm == latestNorm {
+	if strings.TrimPrefix(version, "v") == strings.TrimPrefix(latest, "v") {
 		fmt.Printf("ap-query %s is already the latest version.\n", version)
-		return
+		return nil
 	}
 
 	fmt.Printf("Updating ap-query %s → %s ...\n", version, latest)
 
 	client := &http.Client{Timeout: 30 * time.Second}
 
-	// Download and parse checksums
 	checksumsURL := downloadURL(latest, "checksums.txt")
 	resp, err := client.Get(checksumsURL)
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "error: downloading checksums: %v\n", err)
-		os.Exit(1)
+		return fmt.Errorf("downloading checksums: %w", err)
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != 200 {
-		fmt.Fprintf(os.Stderr, "error: downloading checksums: HTTP %d\n", resp.StatusCode)
-		os.Exit(1)
+		return fmt.Errorf("downloading checksums: HTTP %d", resp.StatusCode)
 	}
 	checksums, err := parseChecksums(resp.Body)
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "error: parsing checksums: %v\n", err)
-		os.Exit(1)
+		return fmt.Errorf("parsing checksums: %w", err)
 	}
 
 	archive := archiveName()
 	expectedHash, ok := checksums[archive]
 	if !ok {
-		fmt.Fprintf(os.Stderr, "error: no checksum found for %s\n", archive)
-		os.Exit(1)
+		return fmt.Errorf("no checksum found for %s", archive)
 	}
 
-	// Download and verify archive
-	archiveURL := downloadURL(latest, archive)
-	archiveData, err := downloadAndVerify(archiveURL, expectedHash, client)
+	archiveData, err := downloadAndVerify(downloadURL(latest, archive), expectedHash, client)
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "error: %v\n", err)
-		os.Exit(1)
+		return err
 	}
 
-	// Extract binary
 	binaryData, err := extractBinary(archiveData)
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "error: %v\n", err)
-		os.Exit(1)
+		return err
 	}
 
-	// Replace current binary
 	if err := replaceBinary(execPath, binaryData); err != nil {
-		fmt.Fprintf(os.Stderr, "error: %v\n", err)
-		os.Exit(1)
+		return err
 	}
 
 	fmt.Printf("Successfully updated to ap-query %s\n", latest)
-
 	updateInstalledSkills(execPath)
+	return nil
 }
 
 func isGoInstall(execPath string) bool {
@@ -691,17 +628,11 @@ func parseChecksums(r io.Reader) (map[string]string, error) {
 	}
 	result := make(map[string]string)
 	for _, line := range strings.Split(string(data), "\n") {
-		line = strings.TrimSpace(line)
-		if line == "" {
-			continue
-		}
 		parts := strings.Fields(line)
 		if len(parts) != 2 {
 			continue
 		}
-		hash := parts[0]
-		filename := parts[1]
-		result[filename] = hash
+		result[parts[1]] = parts[0]
 	}
 	if len(result) == 0 {
 		return nil, fmt.Errorf("no checksums found")
@@ -712,7 +643,7 @@ func parseChecksums(r io.Reader) (map[string]string, error) {
 func downloadAndVerify(url, expectedHash string, client *http.Client) ([]byte, error) {
 	resp, err := client.Get(url)
 	if err != nil {
-		return nil, fmt.Errorf("downloading %s: %v", url, err)
+		return nil, fmt.Errorf("downloading %s: %w", url, err)
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != 200 {
@@ -721,7 +652,7 @@ func downloadAndVerify(url, expectedHash string, client *http.Client) ([]byte, e
 
 	data, err := io.ReadAll(resp.Body)
 	if err != nil {
-		return nil, fmt.Errorf("reading response: %v", err)
+		return nil, fmt.Errorf("reading response: %w", err)
 	}
 
 	h := sha256.Sum256(data)
@@ -735,7 +666,7 @@ func downloadAndVerify(url, expectedHash string, client *http.Client) ([]byte, e
 func extractBinary(archiveData []byte) ([]byte, error) {
 	gz, err := gzip.NewReader(bytes.NewReader(archiveData))
 	if err != nil {
-		return nil, fmt.Errorf("decompressing archive: %v", err)
+		return nil, fmt.Errorf("decompressing archive: %w", err)
 	}
 	defer gz.Close()
 
@@ -746,12 +677,12 @@ func extractBinary(archiveData []byte) ([]byte, error) {
 			break
 		}
 		if err != nil {
-			return nil, fmt.Errorf("reading tar: %v", err)
+			return nil, fmt.Errorf("reading tar: %w", err)
 		}
 		if filepath.Base(hdr.Name) == "ap-query" && hdr.Typeflag == tar.TypeReg {
 			data, err := io.ReadAll(tr)
 			if err != nil {
-				return nil, fmt.Errorf("extracting binary: %v", err)
+				return nil, fmt.Errorf("extracting binary: %w", err)
 			}
 			return data, nil
 		}
@@ -762,35 +693,34 @@ func extractBinary(archiveData []byte) ([]byte, error) {
 func replaceBinary(execPath string, newBinary []byte) error {
 	dir := filepath.Dir(execPath)
 
-	// Get permissions of old binary
 	info, err := os.Stat(execPath)
 	if err != nil {
-		return fmt.Errorf("stat %s: %v", execPath, err)
+		return fmt.Errorf("stat %s: %w", execPath, err)
 	}
 	mode := info.Mode().Perm()
 
-	// Write to temp file in same directory (required for atomic rename)
+	// Write to temp file in same directory (required for atomic rename).
 	tmp, err := os.CreateTemp(dir, "ap-query-update-*")
 	if err != nil {
-		return fmt.Errorf("creating temp file: %v", err)
+		return fmt.Errorf("creating temp file: %w", err)
 	}
 	tmpPath := tmp.Name()
-	defer os.Remove(tmpPath) // cleanup on failure
+	defer os.Remove(tmpPath)
 
 	if _, err := tmp.Write(newBinary); err != nil {
 		tmp.Close()
-		return fmt.Errorf("writing temp file: %v", err)
+		return fmt.Errorf("writing temp file: %w", err)
 	}
 	if err := tmp.Close(); err != nil {
-		return fmt.Errorf("closing temp file: %v", err)
+		return fmt.Errorf("closing temp file: %w", err)
 	}
 
 	if err := os.Chmod(tmpPath, mode); err != nil {
-		return fmt.Errorf("setting permissions: %v", err)
+		return fmt.Errorf("setting permissions: %w", err)
 	}
 
 	if err := os.Rename(tmpPath, execPath); err != nil {
-		return fmt.Errorf("replacing binary: %v", err)
+		return fmt.Errorf("replacing binary: %w", err)
 	}
 	return nil
 }

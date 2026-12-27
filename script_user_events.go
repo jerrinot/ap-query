@@ -11,7 +11,7 @@ import (
 func (p *starlarkProfile) userSource(method, name string) (*parsedProfile, error) {
 	parsed, err := p.ensureTimedParsed(true)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("%s: %w", method, err)
 	}
 	if parsed == nil {
 		return nil, fmt.Errorf("%s requires JFR data", method)

@@ -7,7 +7,6 @@ import (
 	"bytes"
 	"compress/gzip"
 	_ "embed"
-	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
@@ -28,8 +27,8 @@ func newInitCmd() *cobra.Command {
 		Use:   "init",
 		Short: "Install agent skill for JFR profiling analysis",
 		Args:  cobra.NoArgs,
-		Run: func(cmd *cobra.Command, args []string) {
-			cmdInit(opts)
+		RunE: func(cmd *cobra.Command, args []string) error {
+			return cmdInit(opts)
 		},
 	}
 	cmd.Flags().StringVar(&opts.asprof, "asprof", "", "Path to asprof binary")
@@ -73,81 +72,70 @@ type initOpts struct {
 	stdout  bool
 }
 
-func cmdInit(opts initOpts) {
-	// Resolve ap-query's own path
-	exe, err := os.Executable()
+func cmdInit(opts initOpts) error {
+	apQueryPath, err := resolveSelfExecutable()
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "error: cannot determine ap-query path: %v\n", err)
-		os.Exit(1)
-	}
-	apQueryPath, err := filepath.EvalSymlinks(exe)
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "error: cannot resolve ap-query path: %v\n", err)
-		os.Exit(1)
+		return err
 	}
 
-	// Find asprof: explicit flag > PATH/common dirs > ask user (path or download)
+	// Find asprof: explicit flag > PATH/common dirs > prompt or download.
 	asprofPath := opts.asprof
 	if asprofPath != "" {
 		asprofPath = expandPath(asprofPath)
 		if _, err := os.Stat(asprofPath); err != nil {
-			fmt.Fprintf(os.Stderr, "error: asprof not found at %s\n", asprofPath)
-			os.Exit(1)
+			return fmt.Errorf("asprof not found at %s", asprofPath)
 		}
 	} else {
 		asprofPath = findAsprof()
 		if asprofPath != "" {
 			fmt.Fprintf(os.Stderr, "Found asprof: %s\n", asprofPath)
 		} else {
-			asprofPath = promptOrDownloadAsprof(opts.stdout)
+			asprofPath, err = promptOrDownloadAsprof(opts.stdout)
+			if err != nil {
+				return err
+			}
 		}
 	}
 
-	// Render template
 	content := strings.ReplaceAll(skillTemplate, "{{AP_QUERY_PATH}}", apQueryPath)
 	content = strings.ReplaceAll(content, "{{ASPROF_PATH}}", asprofPath)
 
-	// --stdout: dump and exit
 	if opts.stdout {
 		fmt.Print(content)
-		return
+		return nil
 	}
 
-	// Determine base directory
 	var baseDir string
 	if opts.project {
 		baseDir, err = os.Getwd()
 		if err != nil {
-			fmt.Fprintf(os.Stderr, "error: cannot determine working directory: %v\n", err)
-			os.Exit(1)
+			return fmt.Errorf("cannot determine working directory: %w", err)
 		}
 	} else {
 		baseDir, err = os.UserHomeDir()
 		if err != nil {
-			fmt.Fprintf(os.Stderr, "error: cannot determine home directory: %v\n", err)
-			os.Exit(1)
+			return fmt.Errorf("cannot determine home directory: %w", err)
 		}
 	}
 
-	// Determine which agents to target
 	targets := resolveTargets(baseDir, opts.claude, opts.codex, opts.project)
 	if len(targets) == 0 {
+		expected := ".codex"
 		if opts.project {
-			fmt.Fprintln(os.Stderr, "error: no agent configuration found (neither .claude nor .agents exists)")
-		} else {
-			fmt.Fprintln(os.Stderr, "error: no agent configuration found (neither .claude nor .codex exists)")
+			expected = ".agents"
 		}
-		fmt.Fprintln(os.Stderr, "  use --claude or --codex to create one explicitly")
-		os.Exit(1)
+		return fmt.Errorf("no agent configuration found (neither .claude nor %s exists)\n  use --claude or --codex to create one explicitly", expected)
 	}
 
-	// Write skill file for each target
 	for _, t := range targets {
-		writeSkill(baseDir, t, content, opts.force, opts.project)
+		if err := writeSkill(baseDir, t, content, opts.force, opts.project); err != nil {
+			return err
+		}
 	}
 
 	fmt.Fprintf(os.Stderr, "  ap-query: %s\n", apQueryPath)
 	fmt.Fprintf(os.Stderr, "  asprof:   %s\n", asprofPath)
+	return nil
 }
 
 // resolveTargets decides which agent directories to install to.
@@ -165,10 +153,9 @@ func resolveTargets(baseDir string, claude, codex, project bool) []string {
 		return targets
 	}
 
-	// Auto-detect: check which agent root dirs exist
 	var targets []string
 	for _, agent := range []string{"claude", "codex"} {
-		// Config root is 2 levels above the skill dir (above skills/jfr)
+		// Config root is 2 levels above the skill dir (above skills/jfr).
 		configDir := filepath.Dir(filepath.Dir(skillDir(agent, baseDir, project)))
 		if _, err := os.Stat(configDir); err == nil {
 			targets = append(targets, agent)
@@ -177,22 +164,20 @@ func resolveTargets(baseDir string, claude, codex, project bool) []string {
 	return targets
 }
 
-func writeSkill(baseDir, agent, content string, force, project bool) {
+func writeSkill(baseDir, agent, content string, force, project bool) error {
 	dir := skillDir(agent, baseDir, project)
 	if err := os.MkdirAll(dir, 0755); err != nil {
-		fmt.Fprintf(os.Stderr, "error: cannot create directory %s: %v\n", dir, err)
-		os.Exit(1)
+		return fmt.Errorf("cannot create directory %s: %w", dir, err)
 	}
 	skillPath := filepath.Join(dir, "SKILL.md")
 	if _, err := os.Stat(skillPath); err == nil && !force {
-		fmt.Fprintf(os.Stderr, "error: %s already exists (use --force to overwrite)\n", skillPath)
-		os.Exit(1)
+		return fmt.Errorf("%s already exists (use --force to overwrite)", skillPath)
 	}
 	if err := os.WriteFile(skillPath, []byte(content), 0644); err != nil {
-		fmt.Fprintf(os.Stderr, "error: cannot write %s: %v\n", skillPath, err)
-		os.Exit(1)
+		return fmt.Errorf("cannot write %s: %w", skillPath, err)
 	}
 	fmt.Fprintf(os.Stderr, "Skill installed: %s\n", skillPath)
+	return nil
 }
 
 // Discovery seams. Tests replace them so that findAsprof does not depend on what the host
@@ -207,17 +192,13 @@ var (
 )
 
 func findAsprof() string {
-	// Try PATH first
-	p, err := lookPath("asprof")
-	if err == nil {
-		abs, err := filepath.Abs(p)
-		if err == nil {
+	if p, err := lookPath("asprof"); err == nil {
+		if abs, err := filepath.Abs(p); err == nil {
 			return abs
 		}
 		return p
 	}
 
-	// Search common directories
 	for _, dir := range asprofSearchDirs() {
 		candidate := filepath.Join(dir, "asprof")
 		if _, err := os.Stat(candidate); err == nil {
@@ -229,9 +210,7 @@ func findAsprof() string {
 
 func asprofSearchDirs() []string {
 	dirs := append([]string(nil), asprofSystemDirs...)
-
-	home, err := os.UserHomeDir()
-	if err == nil {
+	if home, err := os.UserHomeDir(); err == nil {
 		dirs = append(dirs,
 			filepath.Join(home, ".ap-query", "bin"),
 			filepath.Join(home, ".sdkman", "candidates", "java", "current", "bin"),
@@ -243,45 +222,31 @@ func asprofSearchDirs() []string {
 
 // promptOrDownloadAsprof asks the user to provide a path or download automatically.
 // In non-interactive mode (stdout), it downloads directly.
-func promptOrDownloadAsprof(nonInteractive bool) string {
-	if nonInteractive {
-		// --stdout mode: no prompt, just download
-		fmt.Fprintln(os.Stderr, "asprof not found, downloading async-profiler...")
-		p, err := downloadAsprof()
-		if err != nil {
-			fmt.Fprintf(os.Stderr, "error: %v\n", err)
-			fmt.Fprintln(os.Stderr, "  install async-profiler manually and use --asprof PATH")
-			os.Exit(1)
-		}
-		fmt.Fprintf(os.Stderr, "Installed asprof: %s\n", p)
-		return p
-	}
-
-	fmt.Fprintln(os.Stderr, "asprof not found.")
-	fmt.Fprintf(os.Stderr, "Enter path to asprof, or press Enter to download automatically: ")
-	scanner := bufio.NewScanner(os.Stdin)
-	if scanner.Scan() {
-		p := strings.TrimSpace(scanner.Text())
-		if p != "" {
-			p = expandPath(p)
-			if _, err := os.Stat(p); err != nil {
-				fmt.Fprintf(os.Stderr, "error: asprof not found at %s\n", p)
-				os.Exit(1)
+func promptOrDownloadAsprof(nonInteractive bool) (string, error) {
+	if !nonInteractive {
+		fmt.Fprintln(os.Stderr, "asprof not found.")
+		fmt.Fprintf(os.Stderr, "Enter path to asprof, or press Enter to download automatically: ")
+		scanner := bufio.NewScanner(os.Stdin)
+		if scanner.Scan() {
+			if p := strings.TrimSpace(scanner.Text()); p != "" {
+				p = expandPath(p)
+				if _, err := os.Stat(p); err != nil {
+					return "", fmt.Errorf("asprof not found at %s", p)
+				}
+				return p, nil
 			}
-			return p
 		}
+		fmt.Fprintln(os.Stderr, "Downloading async-profiler...")
+	} else {
+		fmt.Fprintln(os.Stderr, "asprof not found, downloading async-profiler...")
 	}
 
-	// Empty input or EOF: download
-	fmt.Fprintln(os.Stderr, "Downloading async-profiler...")
-	result, err := downloadAsprof()
+	p, err := downloadAsprof()
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "error: %v\n", err)
-		fmt.Fprintln(os.Stderr, "  install async-profiler manually and use --asprof PATH")
-		os.Exit(1)
+		return "", fmt.Errorf("%w\n  install async-profiler manually and use --asprof PATH", err)
 	}
-	fmt.Fprintf(os.Stderr, "Installed asprof: %s\n", result)
-	return result
+	fmt.Fprintf(os.Stderr, "Installed asprof: %s\n", p)
+	return p, nil
 }
 
 // downloadAsprof fetches the latest async-profiler release and extracts it to ~/.ap-query/.
@@ -289,24 +254,20 @@ func promptOrDownloadAsprof(nonInteractive bool) string {
 func downloadAsprof() (string, error) {
 	home, err := os.UserHomeDir()
 	if err != nil {
-		return "", fmt.Errorf("cannot determine home directory: %v", err)
+		return "", fmt.Errorf("cannot determine home directory: %w", err)
 	}
 
-	// Get latest release tag
-	tag, err := asprofLatestTag()
+	tag, err := latestReleaseTag("async-profiler/async-profiler", 10*time.Second)
 	if err != nil {
-		return "", fmt.Errorf("cannot check latest async-profiler version: %v", err)
+		return "", fmt.Errorf("cannot check latest async-profiler version: %w", err)
 	}
 	ver := strings.TrimPrefix(tag, "v")
-
-	// Build download URL
 	url, isTarGz := asprofDownloadURL(tag, ver)
 
-	// Download
 	client := &http.Client{Timeout: 60 * time.Second}
 	resp, err := client.Get(url)
 	if err != nil {
-		return "", fmt.Errorf("downloading %s: %v", url, err)
+		return "", fmt.Errorf("downloading %s: %w", url, err)
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != 200 {
@@ -314,10 +275,9 @@ func downloadAsprof() (string, error) {
 	}
 	data, err := io.ReadAll(resp.Body)
 	if err != nil {
-		return "", fmt.Errorf("reading download: %v", err)
+		return "", fmt.Errorf("reading download: %w", err)
 	}
 
-	// Extract to ~/.ap-query/
 	installDir := filepath.Join(home, ".ap-query")
 	if isTarGz {
 		err = extractTarGz(data, installDir)
@@ -325,7 +285,7 @@ func downloadAsprof() (string, error) {
 		err = extractZip(data, installDir)
 	}
 	if err != nil {
-		return "", fmt.Errorf("extracting async-profiler: %v", err)
+		return "", fmt.Errorf("extracting async-profiler: %w", err)
 	}
 
 	asprofPath := filepath.Join(installDir, "bin", "asprof")
@@ -333,28 +293,6 @@ func downloadAsprof() (string, error) {
 		return "", fmt.Errorf("asprof binary not found after extraction")
 	}
 	return asprofPath, nil
-}
-
-func asprofLatestTag() (string, error) {
-	client := &http.Client{Timeout: 10 * time.Second}
-	resp, err := client.Get("https://api.github.com/repos/async-profiler/async-profiler/releases/latest")
-	if err != nil {
-		return "", err
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode != 200 {
-		return "", fmt.Errorf("GitHub API returned HTTP %d", resp.StatusCode)
-	}
-	var release struct {
-		TagName string `json:"tag_name"`
-	}
-	if err := json.NewDecoder(resp.Body).Decode(&release); err != nil {
-		return "", err
-	}
-	if release.TagName == "" {
-		return "", fmt.Errorf("empty tag in GitHub response")
-	}
-	return release.TagName, nil
 }
 
 // asprofDownloadURL returns the download URL and whether it's a tar.gz (vs zip).
@@ -368,6 +306,35 @@ func asprofDownloadURL(tag, ver string) (string, bool) {
 		arch = "arm64"
 	}
 	return base + "async-profiler-" + ver + "-linux-" + arch + ".tar.gz", true
+}
+
+// extractArchiveEntry flattens the top-level directory from rawName, guards against
+// path traversal outside destDir, and creates a directory or regular file.
+func extractArchiveEntry(destDir, rawName string, isDir bool, mode os.FileMode, content io.Reader) error {
+	_, rel, ok := strings.Cut(rawName, "/")
+	if !ok || rel == "" {
+		return nil
+	}
+	target := filepath.Join(destDir, rel)
+	if !strings.HasPrefix(target, filepath.Clean(destDir)+string(filepath.Separator)) {
+		return nil
+	}
+	if isDir {
+		return os.MkdirAll(target, 0755)
+	}
+	if err := os.MkdirAll(filepath.Dir(target), 0755); err != nil {
+		return err
+	}
+	out, err := os.OpenFile(target, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, mode)
+	if err != nil {
+		return err
+	}
+	_, copyErr := io.Copy(out, content)
+	closeErr := out.Close()
+	if copyErr != nil {
+		return copyErr
+	}
+	return closeErr
 }
 
 // extractTarGz extracts a tar.gz archive into destDir, flattening the top-level directory.
@@ -388,36 +355,15 @@ func extractTarGz(data []byte, destDir string) error {
 		if err != nil {
 			return err
 		}
-
-		// Strip top-level directory
-		parts := strings.SplitN(hdr.Name, "/", 2)
-		if len(parts) < 2 || parts[1] == "" {
-			continue
-		}
-		rel := parts[1]
-
-		target := filepath.Join(destDir, rel)
-		if !strings.HasPrefix(target, filepath.Clean(destDir)+string(filepath.Separator)) {
-			continue // skip paths that escape destDir
-		}
 		switch hdr.Typeflag {
 		case tar.TypeDir:
-			if err := os.MkdirAll(target, 0755); err != nil {
+			if err := extractArchiveEntry(destDir, hdr.Name, true, 0755, nil); err != nil {
 				return err
 			}
 		case tar.TypeReg:
-			if err := os.MkdirAll(filepath.Dir(target), 0755); err != nil {
+			if err := extractArchiveEntry(destDir, hdr.Name, false, os.FileMode(hdr.Mode), tr); err != nil {
 				return err
 			}
-			f, err := os.OpenFile(target, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, os.FileMode(hdr.Mode))
-			if err != nil {
-				return err
-			}
-			if _, err := io.Copy(f, tr); err != nil {
-				f.Close()
-				return err
-			}
-			f.Close()
 		}
 	}
 	return nil
@@ -431,50 +377,28 @@ func extractZip(data []byte, destDir string) error {
 	}
 
 	for _, f := range zr.File {
-		// Strip top-level directory
-		parts := strings.SplitN(f.Name, "/", 2)
-		if len(parts) < 2 || parts[1] == "" {
-			continue
-		}
-		rel := parts[1]
-
-		target := filepath.Join(destDir, rel)
-		if !strings.HasPrefix(target, filepath.Clean(destDir)+string(filepath.Separator)) {
-			continue // skip paths that escape destDir
-		}
 		if f.FileInfo().IsDir() {
-			if err := os.MkdirAll(target, 0755); err != nil {
+			if err := extractArchiveEntry(destDir, f.Name, true, 0755, nil); err != nil {
 				return err
 			}
 			continue
-		}
-		if err := os.MkdirAll(filepath.Dir(target), 0755); err != nil {
-			return err
 		}
 		rc, err := f.Open()
 		if err != nil {
 			return err
 		}
-		out, err := os.OpenFile(target, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, f.Mode())
-		if err != nil {
-			rc.Close()
-			return err
-		}
-		if _, err := io.Copy(out, rc); err != nil {
-			out.Close()
-			rc.Close()
-			return err
-		}
-		out.Close()
+		err = extractArchiveEntry(destDir, f.Name, false, f.Mode(), rc)
 		rc.Close()
+		if err != nil {
+			return err
+		}
 	}
 	return nil
 }
 
 func expandPath(p string) string {
 	if strings.HasPrefix(p, "~/") {
-		home, err := os.UserHomeDir()
-		if err == nil {
+		if home, err := os.UserHomeDir(); err == nil {
 			p = filepath.Join(home, p[2:])
 		}
 	}
@@ -493,13 +417,11 @@ var asprofRe = regexp.MustCompile("^`(.+?)\\s+-d\\s+30")
 func extractAsprofFromSkill(content string) string {
 	for _, line := range strings.Split(content, "\n") {
 		line = strings.TrimSpace(line)
-		// Match lines like "- CPU profiling: `/path/to/asprof -d 30 ..."
 		idx := strings.Index(line, "`")
 		if idx < 0 {
 			continue
 		}
-		sub := line[idx:]
-		if m := asprofRe.FindStringSubmatch(sub); m != nil {
+		if m := asprofRe.FindStringSubmatch(line[idx:]); m != nil {
 			return m[1]
 		}
 	}
@@ -528,11 +450,9 @@ func updateInstalledSkills(execPath string) {
 
 		data, err := os.ReadFile(skillPath)
 		if err != nil {
-			continue // not installed for this agent
+			continue
 		}
 		content := string(data)
-
-		// Verify this is our skill by checking frontmatter
 		if !strings.Contains(content, "name: jfr") {
 			continue
 		}

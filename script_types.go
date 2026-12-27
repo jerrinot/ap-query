@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"math"
 	"slices"
-	"sort"
 	"strings"
 	"time"
 
@@ -24,7 +23,6 @@ type starlarkProfile struct {
 	event       string
 	events      []string
 	path        string
-	frozen      bool
 	stackList   *starlark.List // cached
 }
 
@@ -37,9 +35,7 @@ type profileScope struct {
 func newStarlarkProfile(sf *stackFile, parsed *parsedProfile, event, path string) *starlarkProfile {
 	var events []string
 	if parsed != nil {
-		for e := range parsed.eventCounts {
-			events = append(events, e)
-		}
+		events = sortedEventNames(parsed.eventCounts)
 	}
 	return &starlarkProfile{
 		sf:     sf,
@@ -115,7 +111,7 @@ func (p *starlarkProfile) summaryString() string {
 
 func (p *starlarkProfile) String() string        { return p.summaryString() }
 func (p *starlarkProfile) Type() string          { return "Profile" }
-func (p *starlarkProfile) Freeze()               { p.frozen = true }
+func (p *starlarkProfile) Freeze()               {}
 func (p *starlarkProfile) Truth() starlark.Bool  { return starlark.True }
 func (p *starlarkProfile) Hash() (uint32, error) { return 0, fmt.Errorf("unhashable type: Profile") }
 
@@ -195,6 +191,19 @@ func (p *starlarkProfile) AttrNames() []string {
 	return []string{"stacks", "samples", "duration", "start", "end", "event", "events", "path", "hot", "threads", "filter", "group_by", "timeline", "user_events", "during", "split", "tree", "trace", "callers", "no_idle", "summary"}
 }
 
+func hotMethodList(sf *stackFile, n int, fqn bool, sortBy string) (*starlark.List, error) {
+	ranked, err := computeHotSorted(sf, fqn, sortBy)
+	if err != nil {
+		return nil, err
+	}
+	ranked = ranked[:truncate(len(ranked), n)]
+	elems := make([]starlark.Value, len(ranked))
+	for i, e := range ranked {
+		elems[i] = &starlarkMethod{entry: e, totalSamples: sf.totalSamples}
+	}
+	return starlark.NewList(elems), nil
+}
+
 func (p *starlarkProfile) methodHot(_ *starlark.Thread, b *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
 	var n int
 	var fqn bool
@@ -202,18 +211,7 @@ func (p *starlarkProfile) methodHot(_ *starlark.Thread, b *starlark.Builtin, arg
 	if err := starlark.UnpackArgs(b.Name(), args, kwargs, "n?", &n, "fqn?", &fqn, "sort?", &sortBy); err != nil {
 		return nil, err
 	}
-	ranked, err := computeHotSorted(p.sf, fqn, sortBy)
-	if err != nil {
-		return nil, err
-	}
-	if n > 0 && n < len(ranked) {
-		ranked = ranked[:n]
-	}
-	elems := make([]starlark.Value, len(ranked))
-	for i, e := range ranked {
-		elems[i] = newStarlarkMethod(e, p.sf.totalSamples, fqn)
-	}
-	return starlark.NewList(elems), nil
+	return hotMethodList(p.sf, n, fqn, sortBy)
 }
 
 func (p *starlarkProfile) methodThreads(_ *starlark.Thread, b *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
@@ -222,12 +220,10 @@ func (p *starlarkProfile) methodThreads(_ *starlark.Thread, b *starlark.Builtin,
 		return nil, err
 	}
 	ranked, _, _ := computeThreads(p.sf)
-	if n > 0 && n < len(ranked) {
-		ranked = ranked[:n]
-	}
+	ranked = ranked[:truncate(len(ranked), n)]
 	elems := make([]starlark.Value, len(ranked))
 	for i, e := range ranked {
-		elems[i] = newStarlarkThread(e, p.sf.totalSamples)
+		elems[i] = &starlarkThread{entry: e, totalSamples: p.sf.totalSamples}
 	}
 	return starlark.NewList(elems), nil
 }
@@ -298,16 +294,16 @@ func (p *starlarkProfile) ensureTimedParsed(withUsers bool) (*parsedProfile, err
 		if detectFormat(p.path) != formatJFR {
 			return nil, nil
 		}
-		parsed, err := parseJFRData(p.path, allEventTypes(), parseOpts{collectTimestamps: true, collectUsers: withUsers, fromNanos: -1, toNanos: -1})
+		parsed, err := parseJFRData(p.path, allEventTypes(), parseOpts{collectTimestamps: true, collectUsers: withUsers})
 		if err != nil {
-			return nil, fmt.Errorf("timeline: %w", err)
+			return nil, err
 		}
 		p.timedParsed = parsed
 	} else if withUsers && p.timedParsed.userCounts == nil {
 		// A window, split, or earlier timeline already loaded the samples.
 		users, err := parseJFRData(p.path, nil, parseOpts{collectUsers: true})
 		if err != nil {
-			return nil, fmt.Errorf("user events: %w", err)
+			return nil, err
 		}
 		p.timedParsed.userCounts, p.timedParsed.userEvents = users.userCounts, users.userEvents
 	}
@@ -380,7 +376,20 @@ func (p *starlarkProfile) methodTimeline(_ *starlark.Thread, b *starlark.Builtin
 			if len(args) > 0 {
 				return nil, fmt.Errorf("timeline: numeric resolution requires keyword form: timeline(resolution=%v)", v)
 			}
-			d := time.Duration(float64(v) * float64(time.Second))
+			f := float64(v)
+			if math.IsNaN(f) || math.IsInf(f, 0) {
+				return nil, fmt.Errorf("timeline: resolution must be a finite number, got %v", v)
+			}
+			if f <= 0 {
+				return nil, fmt.Errorf("resolution must be positive")
+			}
+			if f >= float64(math.MaxInt64)/float64(time.Second) {
+				return nil, fmt.Errorf("timeline: resolution %v too large", v)
+			}
+			d := time.Duration(f * float64(time.Second))
+			if d <= 0 {
+				return nil, fmt.Errorf("resolution must be positive")
+			}
 			resolution = d.String()
 		case starlark.NoneType:
 			// default
@@ -392,7 +401,7 @@ func (p *starlarkProfile) methodTimeline(_ *starlark.Thread, b *starlark.Builtin
 	// With no stacks, emission points alone can still populate the timeline.
 	timed, err := p.ensureTimedParsed(p.sf.totalSamples == 0)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("timeline: %w", err)
 	}
 	if timed == nil {
 		return nil, fmt.Errorf("timeline: requires JFR data (pprof and collapsed text lack per-sample timestamps)")
@@ -414,9 +423,9 @@ func (p *starlarkProfile) methodTimeline(_ *starlark.Thread, b *starlark.Builtin
 	if err != nil {
 		return nil, err
 	}
-	const maxBuckets = 100_000_000
-	if numBuckets > maxBuckets {
-		return nil, fmt.Errorf("timeline: bucket count %d exceeds maximum (%d); use a larger resolution", numBuckets, maxBuckets)
+	const maxScriptBuckets = 1_000_000
+	if numBuckets > maxScriptBuckets {
+		return nil, fmt.Errorf("timeline: bucket count %d exceeds maximum (%d); use a larger resolution", numBuckets, maxScriptBuckets)
 	}
 
 	// Assign events to buckets.
@@ -451,7 +460,7 @@ func (p *starlarkProfile) methodSplit(_ *starlark.Thread, b *starlark.Builtin, a
 
 	timed, err := p.ensureTimedParsed(false)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("split: %w", err)
 	}
 	if timed == nil {
 		return nil, fmt.Errorf("split: requires JFR data (pprof and collapsed text lack per-sample timestamps)")
@@ -482,30 +491,38 @@ func (p *starlarkProfile) methodSplit(_ *starlark.Thread, b *starlark.Builtin, a
 	}
 	for i := 0; i < n; i++ {
 		v := timesList.Index(i)
-		var f float64
+		var nanos int64
+		var sec float64
 		if s, ok := v.(starlark.String); ok {
 			d, parseErr := time.ParseDuration(string(s))
 			if parseErr != nil {
-				return nil, fmt.Errorf("split: invalid duration %q at index %d: %v", string(s), i, parseErr)
+				return nil, fmt.Errorf("split: invalid duration %q at index %d: %w", string(s), i, parseErr)
 			}
 			if d < 0 {
 				return nil, fmt.Errorf("split: times must be non-negative, got %q at index %d", string(s), i)
 			}
-			f = d.Seconds()
+			nanos = d.Nanoseconds()
+			sec = d.Seconds()
 		} else if numF, ok := starlark.AsFloat(v); ok {
-			f = numF
+			if math.IsNaN(numF) || math.IsInf(numF, 0) {
+				return nil, fmt.Errorf("split: times must be finite numbers, got %v at index %d", v, i)
+			}
+			if numF < 0 {
+				return nil, fmt.Errorf("split: times must be non-negative, got %g at index %d", numF, i)
+			}
+			if numF >= float64(math.MaxInt64)/1e9 {
+				return nil, fmt.Errorf("split: time %g exceeds scope duration %g", numF, float64(scopeDurationNanos)/1e9)
+			}
+			nanos = int64(numF * 1e9)
+			sec = numF
 		} else {
 			return nil, fmt.Errorf("split: times must be floats or duration strings, got %s", v.Type())
 		}
-		if f < 0 {
-			return nil, fmt.Errorf("split: times must be non-negative, got %g at index %d", f, i)
-		}
-		nanos := int64(f * 1e9)
 		if nanos > scopeDurationNanos {
-			return nil, fmt.Errorf("split: time %g exceeds scope duration %g", f, float64(scopeDurationNanos)/1e9)
+			return nil, fmt.Errorf("split: time %g exceeds scope duration %g", sec, float64(scopeDurationNanos)/1e9)
 		}
 		if i > 0 && nanos <= splitNanos[i-1] {
-			return nil, fmt.Errorf("split: times must be strictly increasing, got %g after %g", f, float64(splitNanos[i-1])/1e9)
+			return nil, fmt.Errorf("split: times must be strictly increasing, got %g after %g", sec, float64(splitNanos[i-1])/1e9)
 		}
 		splitNanos[i] = nanos
 	}
@@ -533,22 +550,15 @@ func (p *starlarkProfile) methodSplit(_ *starlark.Thread, b *starlark.Builtin, a
 	elems := make([]starlark.Value, len(segments))
 	for i, seg := range segments {
 		sf := buildStackFileFromTimed(seg)
-		child := p.cloneScopedChild(sf, timed, seg, 0, 0)
-		// Compute scoped origin and span for this segment.
-		var segStart, segEnd int64
-		if i == 0 {
-			segStart = p.scopeOrigin()
-		} else {
+		segStart := p.scopeOrigin()
+		if i > 0 {
 			segStart = globalSplitNanos[i-1]
 		}
+		segEnd := scopeEnd
 		if i < n {
 			segEnd = globalSplitNanos[i]
-		} else {
-			segEnd = scopeEnd
 		}
-		child.scope.originNanos = segStart
-		child.scope.spanNanos = segEnd - segStart
-		elems[i] = child
+		elems[i] = p.cloneScopedChild(sf, timed, seg, segStart, segEnd-segStart)
 	}
 	return starlark.NewList(elems), nil
 }
@@ -617,7 +627,6 @@ type starlarkBucket struct {
 	samples int
 	events  []timedEvent
 	parent  *starlarkProfile // profile that created this bucket
-	stacks  *starlark.List   // cached
 	profile *starlarkProfile // cached, lazy
 }
 
@@ -628,20 +637,6 @@ func (b *starlarkBucket) Type() string          { return "Bucket" }
 func (b *starlarkBucket) Freeze()               {}
 func (b *starlarkBucket) Truth() starlark.Bool  { return starlark.True }
 func (b *starlarkBucket) Hash() (uint32, error) { return 0, fmt.Errorf("unhashable type: Bucket") }
-
-func (b *starlarkBucket) buildStacks() *starlark.List {
-	if b.stacks != nil {
-		return b.stacks
-	}
-	p := b.buildProfile()
-	elems := make([]starlark.Value, len(p.sf.stacks))
-	for i := range p.sf.stacks {
-		elems[i] = newStarlarkStack(&p.sf.stacks[i])
-	}
-	list := starlark.NewList(elems)
-	b.stacks = list
-	return list
-}
 
 func (b *starlarkBucket) buildProfile() *starlarkProfile {
 	if b.profile != nil {
@@ -662,7 +657,7 @@ func (b *starlarkBucket) Attr(name string) (starlark.Value, error) {
 	case "samples":
 		return starlark.MakeInt(b.samples), nil
 	case "stacks":
-		return b.buildStacks(), nil
+		return b.buildProfile().buildStackList(), nil
 	case "hot":
 		return starlark.NewBuiltin("hot", b.methodHot), nil
 	case "profile":
@@ -683,19 +678,7 @@ func (b *starlarkBucket) methodHot(_ *starlark.Thread, bn *starlark.Builtin, arg
 	if err := starlark.UnpackArgs(bn.Name(), args, kwargs, "n?", &n, "sort?", &sortBy); err != nil {
 		return nil, err
 	}
-	p := b.buildProfile()
-	ranked, err := computeHotSorted(p.sf, false, sortBy)
-	if err != nil {
-		return nil, err
-	}
-	if n > 0 && n < len(ranked) {
-		ranked = ranked[:n]
-	}
-	elems := make([]starlark.Value, len(ranked))
-	for i, e := range ranked {
-		elems[i] = newStarlarkMethod(e, p.sf.totalSamples, false)
-	}
-	return starlark.NewList(elems), nil
+	return hotMethodList(b.buildProfile().sf, n, false, sortBy)
 }
 
 // ---------------------------------------------------------------------------
@@ -719,17 +702,21 @@ func (s *starlarkStack) Freeze()               {}
 func (s *starlarkStack) Truth() starlark.Bool  { return starlark.True }
 func (s *starlarkStack) Hash() (uint32, error) { return 0, fmt.Errorf("unhashable type: Stack") }
 
+func (s *starlarkStack) frameAt(i int) *starlarkFrame {
+	var line uint32
+	if i < len(s.st.lines) {
+		line = s.st.lines[i]
+	}
+	return &starlarkFrame{raw: s.st.frames[i], line: line}
+}
+
 func (s *starlarkStack) buildFrameList() *starlark.List {
 	if s.frameList != nil {
 		return s.frameList
 	}
 	elems := make([]starlark.Value, len(s.st.frames))
 	for i := range s.st.frames {
-		var line uint32
-		if i < len(s.st.lines) {
-			line = s.st.lines[i]
-		}
-		elems[i] = newStarlarkFrame(s.st.frames[i], line)
+		elems[i] = s.frameAt(i)
 	}
 	list := starlark.NewList(elems)
 	list.Freeze()
@@ -749,21 +736,12 @@ func (s *starlarkStack) Attr(name string) (starlark.Value, error) {
 		if len(s.st.frames) == 0 {
 			return starlark.None, nil
 		}
-		idx := len(s.st.frames) - 1
-		var line uint32
-		if idx < len(s.st.lines) {
-			line = s.st.lines[idx]
-		}
-		return newStarlarkFrame(s.st.frames[idx], line), nil
+		return s.frameAt(len(s.st.frames) - 1), nil
 	case "root":
 		if len(s.st.frames) == 0 {
 			return starlark.None, nil
 		}
-		var line uint32
-		if len(s.st.lines) > 0 {
-			line = s.st.lines[0]
-		}
-		return newStarlarkFrame(s.st.frames[0], line), nil
+		return s.frameAt(0), nil
 	case "depth":
 		return starlark.MakeInt(len(s.st.frames)), nil
 	case "has":
@@ -798,6 +776,9 @@ func (s *starlarkStack) methodHas(_ *starlark.Thread, b *starlark.Builtin, args 
 }
 
 func (s *starlarkStack) methodHasSeq(_ *starlark.Thread, b *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
+	if len(kwargs) > 0 {
+		return nil, fmt.Errorf("has_seq: unexpected keyword argument %s", kwargs[0][0])
+	}
 	if len(args) == 0 {
 		return nil, fmt.Errorf("has_seq: requires at least one pattern argument")
 	}
@@ -831,11 +812,7 @@ func (s *starlarkStack) methodAbove(_ *starlark.Thread, b *starlark.Builtin, arg
 			// Return frames above (closer to leaf = after this index).
 			result := make([]starlark.Value, 0, len(s.st.frames)-i-1)
 			for j := i + 1; j < len(s.st.frames); j++ {
-				var line uint32
-				if j < len(s.st.lines) {
-					line = s.st.lines[j]
-				}
-				result = append(result, newStarlarkFrame(s.st.frames[j], line))
+				result = append(result, s.frameAt(j))
 			}
 			return starlark.NewList(result), nil
 		}
@@ -852,12 +829,8 @@ func (s *starlarkStack) methodBelow(_ *starlark.Thread, b *starlark.Builtin, arg
 		if matchesMethod(fr, pattern) {
 			// Return frames below (closer to root = before this index).
 			result := make([]starlark.Value, i)
-			for j := 0; j < i; j++ {
-				var line uint32
-				if j < len(s.st.lines) {
-					line = s.st.lines[j]
-				}
-				result[j] = newStarlarkFrame(s.st.frames[j], line)
+			for j := range i {
+				result[j] = s.frameAt(j)
 			}
 			return starlark.NewList(result), nil
 		}
@@ -886,40 +859,30 @@ type starlarkFrame struct {
 	method string
 }
 
-func newStarlarkFrame(raw string, line uint32) *starlarkFrame {
-	return &starlarkFrame{raw: raw, line: line}
-}
-
 func (f *starlarkFrame) parse() {
 	if f.parsed {
 		return
 	}
 	f.parsed = true
 
-	// Normalize slashes to dots.
 	fqn := strings.ReplaceAll(f.raw, "/", ".")
-
-	// Find the method name (last dot-separated segment) and class (second-to-last).
-	// Handle native frames (no dots) and shared library frames.
-
-	// Check for .so. pattern (native shared library).
 	if strings.Contains(fqn, ".so.") {
-		// For "libc.so.6.__sched_yield", method is the short name.
-		short := shortName(f.raw)
-		f.method = short
+		f.method = shortName(f.raw)
 		return
 	}
 
-	parts := strings.Split(fqn, ".")
-	if len(parts) >= 3 {
-		f.method = parts[len(parts)-1]
-		f.cls = parts[len(parts)-2]
-		f.pkg = strings.Join(parts[:len(parts)-2], ".")
-	} else if len(parts) == 2 {
-		f.method = parts[1]
-		f.cls = parts[0]
-	} else {
+	lastDot := strings.LastIndexByte(fqn, '.')
+	if lastDot < 0 {
 		f.method = fqn
+		return
+	}
+	f.method = fqn[lastDot+1:]
+	prefix := fqn[:lastDot]
+	if prevDot := strings.LastIndexByte(prefix, '.'); prevDot >= 0 {
+		f.pkg = prefix[:prevDot]
+		f.cls = prefix[prevDot+1:]
+	} else {
+		f.cls = prefix
 	}
 }
 
@@ -961,11 +924,6 @@ func (f *starlarkFrame) AttrNames() []string {
 type starlarkMethod struct {
 	entry        hotEntry
 	totalSamples int
-	fqn          bool
-}
-
-func newStarlarkMethod(e hotEntry, totalSamples int, fqn bool) *starlarkMethod {
-	return &starlarkMethod{entry: e, totalSamples: totalSamples, fqn: fqn}
 }
 
 func (m *starlarkMethod) String() string        { return m.entry.name }
@@ -979,7 +937,7 @@ func (m *starlarkMethod) Attr(name string) (starlark.Value, error) {
 	case "name":
 		return starlark.String(m.entry.name), nil
 	case "fqn":
-		return starlark.String(m.entry.name), nil
+		return starlark.String(m.entry.fqn), nil
 	case "self":
 		return starlark.MakeInt(m.entry.selfCount), nil
 	case "self_pct":
@@ -1003,10 +961,6 @@ func (m *starlarkMethod) AttrNames() []string {
 type starlarkThread struct {
 	entry        threadEntry
 	totalSamples int
-}
-
-func newStarlarkThread(e threadEntry, totalSamples int) *starlarkThread {
-	return &starlarkThread{entry: e, totalSamples: totalSamples}
 }
 
 func (t *starlarkThread) String() string        { return t.entry.name }
@@ -1035,126 +989,11 @@ func (t *starlarkThread) AttrNames() []string {
 // starlarkDiff
 // ---------------------------------------------------------------------------
 
-type scriptDiffEntry struct {
-	name   string
-	fqn    string
-	before float64
-	after  float64
-	delta  float64
-}
-
 type starlarkDiff struct {
-	regressions  []scriptDiffEntry
-	improvements []scriptDiffEntry
-	added        []scriptDiffEntry
-	removed      []scriptDiffEntry
-	all          []scriptDiffEntry
+	result diffResult
 }
 
-func computeScriptDiff(before, after *stackFile, minDelta float64, top int, fqn bool) *starlarkDiff {
-	beforePctFQN := selfPcts(before, true)
-	afterPctFQN := selfPcts(after, true)
-
-	var beforePct, afterPct map[string]float64
-	var fqnMap map[string]string
-
-	if fqn {
-		beforePct = beforePctFQN
-		afterPct = afterPctFQN
-	} else {
-		beforePct = selfPcts(before, false)
-		afterPct = selfPcts(after, false)
-		// Build FQN lookup: short name → fqn name.
-		fqnMap = make(map[string]string)
-		for f := range beforePctFQN {
-			short := shortName(strings.ReplaceAll(f, ".", "/"))
-			fqnMap[short] = f
-		}
-		for f := range afterPctFQN {
-			short := shortName(strings.ReplaceAll(f, ".", "/"))
-			fqnMap[short] = f
-		}
-	}
-
-	allMethods := make(map[string]bool)
-	for m := range beforePct {
-		allMethods[m] = true
-	}
-	for m := range afterPct {
-		allMethods[m] = true
-	}
-
-	var regressions, improvements, added, removed, allEntries []scriptDiffEntry
-
-	for m := range allMethods {
-		b := beforePct[m]
-		a := afterPct[m]
-		delta := a - b
-
-		var entryFQN string
-		if fqn {
-			entryFQN = m
-		} else {
-			entryFQN = fqnMap[m]
-			if entryFQN == "" {
-				entryFQN = m
-			}
-		}
-
-		entryName := m
-		_, inBefore := beforePct[m]
-		_, inAfter := afterPct[m]
-
-		if inBefore && inAfter {
-			if math.Abs(delta) < minDelta {
-				continue
-			}
-			entry := scriptDiffEntry{name: entryName, fqn: entryFQN, before: b, after: a, delta: delta}
-			allEntries = append(allEntries, entry)
-			if delta > 0 {
-				regressions = append(regressions, entry)
-			} else {
-				improvements = append(improvements, entry)
-			}
-		} else if !inBefore && inAfter {
-			if a < minDelta {
-				continue
-			}
-			entry := scriptDiffEntry{name: entryName, fqn: entryFQN, before: 0, after: a, delta: a}
-			added = append(added, entry)
-			allEntries = append(allEntries, entry)
-		} else if inBefore && !inAfter {
-			if b < minDelta {
-				continue
-			}
-			entry := scriptDiffEntry{name: entryName, fqn: entryFQN, before: b, after: 0, delta: -b}
-			removed = append(removed, entry)
-			allEntries = append(allEntries, entry)
-		}
-	}
-
-	sort.Slice(regressions, func(i, j int) bool { return regressions[i].delta > regressions[j].delta })
-	sort.Slice(improvements, func(i, j int) bool { return improvements[i].delta < improvements[j].delta })
-	sort.Slice(added, func(i, j int) bool { return added[i].after > added[j].after })
-	sort.Slice(removed, func(i, j int) bool { return removed[i].before > removed[j].before })
-	sort.Slice(allEntries, func(i, j int) bool { return math.Abs(allEntries[i].delta) > math.Abs(allEntries[j].delta) })
-
-	regressions = regressions[:truncate(len(regressions), top)]
-	improvements = improvements[:truncate(len(improvements), top)]
-	added = added[:truncate(len(added), top)]
-	removed = removed[:truncate(len(removed), top)]
-	allEntries = allEntries[:truncate(len(allEntries), top)]
-
-	return &starlarkDiff{
-		regressions:  regressions,
-		improvements: improvements,
-		added:        added,
-		removed:      removed,
-		all:          allEntries,
-	}
-}
-
-func diffEntryList(entries []scriptDiffEntry) *starlark.List {
+func diffEntryList(entries []diffEntry) *starlark.List {
 	elems := make([]starlark.Value, len(entries))
 	for i, e := range entries {
 		elems[i] = &starlarkDiffEntry{entry: e}
@@ -1162,7 +1001,7 @@ func diffEntryList(entries []scriptDiffEntry) *starlark.List {
 	return starlark.NewList(elems)
 }
 
-func (d *starlarkDiff) String() string        { return fmt.Sprintf("<Diff entries=%d>", len(d.all)) }
+func (d *starlarkDiff) String() string        { return fmt.Sprintf("<Diff entries=%d>", len(d.result.all)) }
 func (d *starlarkDiff) Type() string          { return "Diff" }
 func (d *starlarkDiff) Freeze()               {}
 func (d *starlarkDiff) Truth() starlark.Bool  { return starlark.True }
@@ -1171,15 +1010,15 @@ func (d *starlarkDiff) Hash() (uint32, error) { return 0, fmt.Errorf("unhashable
 func (d *starlarkDiff) Attr(name string) (starlark.Value, error) {
 	switch name {
 	case "regressions":
-		return diffEntryList(d.regressions), nil
+		return diffEntryList(d.result.regressions), nil
 	case "improvements":
-		return diffEntryList(d.improvements), nil
+		return diffEntryList(d.result.improvements), nil
 	case "added":
-		return diffEntryList(d.added), nil
+		return diffEntryList(d.result.added), nil
 	case "removed":
-		return diffEntryList(d.removed), nil
+		return diffEntryList(d.result.removed), nil
 	case "all":
-		return diffEntryList(d.all), nil
+		return diffEntryList(d.result.all), nil
 	}
 	return nil, starlark.NoSuchAttrError(fmt.Sprintf("Diff has no .%s attribute", name))
 }
@@ -1193,7 +1032,7 @@ func (d *starlarkDiff) AttrNames() []string {
 // ---------------------------------------------------------------------------
 
 type starlarkDiffEntry struct {
-	entry scriptDiffEntry
+	entry diffEntry
 }
 
 func (e *starlarkDiffEntry) String() string       { return e.entry.name }

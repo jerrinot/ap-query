@@ -11,6 +11,21 @@ type durationWindow struct {
 	specified bool
 }
 
+func (w *durationWindow) bounds() (fromNanos, toNanos int64) {
+	if w == nil {
+		return -1, -1
+	}
+	return w.fromNanos, w.toNanos
+}
+
+func (w *durationWindow) contains(offsetNanos int64) bool {
+	if w == nil {
+		return true
+	}
+	return (w.fromNanos < 0 || offsetNanos >= w.fromNanos) &&
+		(w.toNanos < 0 || offsetNanos < w.toNanos)
+}
+
 func parseDurationWindow(fromName, fromRaw, toName, toRaw string) (durationWindow, error) {
 	w := durationWindow{
 		fromNanos: -1,
@@ -24,7 +39,7 @@ func parseDurationWindow(fromName, fromRaw, toName, toRaw string) (durationWindo
 	if fromRaw != "" {
 		d, err := time.ParseDuration(fromRaw)
 		if err != nil {
-			return w, fmt.Errorf("invalid %s value %q: %v", fromName, fromRaw, err)
+			return w, fmt.Errorf("invalid %s value %q: %w", fromName, fromRaw, err)
 		}
 		w.fromNanos = d.Nanoseconds()
 		if w.fromNanos < 0 {
@@ -35,7 +50,7 @@ func parseDurationWindow(fromName, fromRaw, toName, toRaw string) (durationWindo
 	if toRaw != "" {
 		d, err := time.ParseDuration(toRaw)
 		if err != nil {
-			return w, fmt.Errorf("invalid %s value %q: %v", toName, toRaw, err)
+			return w, fmt.Errorf("invalid %s value %q: %w", toName, toRaw, err)
 		}
 		w.toNanos = d.Nanoseconds()
 		if w.toNanos < 0 {

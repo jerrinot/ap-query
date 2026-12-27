@@ -12,11 +12,7 @@ func newEventsCmd() *cobra.Command {
 		Short: "List event types in a JFR or pprof file",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			path := args[0]
-			if path != "-" && detectFormat(path) == formatCollapsed {
-				return fmt.Errorf("events command requires a JFR or pprof file")
-			}
-			return cmdEvents(path)
+			return cmdEvents(args[0])
 		},
 	}
 }

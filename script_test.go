@@ -17,29 +17,53 @@ func scriptFixture(name string) string {
 	return filepath.Join("testdata", name)
 }
 
-// ---------------------------------------------------------------------------
-// Increment 1 — Script execution skeleton
-// ---------------------------------------------------------------------------
+func mustRunScript(t *testing.T, code string, extras ...extraPredeclared) string {
+	t.Helper()
+	var exitCode int
+	out := captureOutput(func() {
+		exitCode = runScript(code, "", nil, testTimeout, extras...)
+	})
+	if exitCode != 0 {
+		t.Fatalf("expected exit 0, got %d (stdout: %q)", exitCode, out)
+	}
+	return out
+}
+
+func runScriptExpectCode(t *testing.T, code string, wantCode int, extras ...extraPredeclared) string {
+	t.Helper()
+	var exitCode int
+	stderr := captureStream(&os.Stderr, func() {
+		exitCode = runScript(code, "", nil, testTimeout, extras...)
+	})
+	if exitCode != wantCode {
+		t.Fatalf("expected exit %d, got %d (stderr: %q)", wantCode, exitCode, stderr)
+	}
+	return stderr
+}
+
+func runScriptExpectFail(t *testing.T, code string, extras ...extraPredeclared) string {
+	t.Helper()
+	var exitCode int
+	stderr := captureStream(&os.Stderr, func() {
+		exitCode = runScript(code, "", nil, testTimeout, extras...)
+	})
+	if exitCode == 0 {
+		t.Fatalf("expected non-zero exit code (stderr: %q)", stderr)
+	}
+	return stderr
+}
+
+// Script execution skeleton
 
 func TestScriptInlinePrint(t *testing.T) {
-	out := captureOutput(func() {
-		code := runScript(`print("hello")`, "", nil, testTimeout)
-		if code != 0 {
-			t.Fatalf("expected exit 0, got %d", code)
-		}
-	})
+	out := mustRunScript(t, `print("hello")`)
 	if strings.TrimSpace(out) != "hello" {
 		t.Fatalf("expected 'hello', got %q", out)
 	}
 }
 
 func TestScriptInlineFail(t *testing.T) {
-	stderr := captureStream(&os.Stderr, func() {
-		code := runScript(`fail("boom")`, "", nil, testTimeout)
-		if code != 1 {
-			t.Fatalf("expected exit 1, got %d", code)
-		}
-	})
+	stderr := runScriptExpectCode(t, `fail("boom")`, 1)
 	if !strings.Contains(stderr, "boom") {
 		t.Fatalf("expected stderr to contain 'boom', got %q", stderr)
 	}
@@ -70,24 +94,14 @@ func TestScriptArgs(t *testing.T) {
 }
 
 func TestScriptArgsEmpty(t *testing.T) {
-	out := captureOutput(func() {
-		code := runScript(`print(len(ARGS))`, "", nil, testTimeout)
-		if code != 0 {
-			t.Fatalf("expected exit 0, got %d", code)
-		}
-	})
+	out := mustRunScript(t, `print(len(ARGS))`)
 	if strings.TrimSpace(out) != "0" {
 		t.Fatalf("expected empty ARGS, got %q", out)
 	}
 }
 
 func TestScriptSyntaxError(t *testing.T) {
-	stderr := captureStream(&os.Stderr, func() {
-		code := runScript(`def(`, "", nil, testTimeout)
-		if code != 2 {
-			t.Fatalf("expected exit 2, got %d", code)
-		}
-	})
+	stderr := runScriptExpectCode(t, `def(`, 2)
 	if !strings.Contains(stderr, "error") {
 		t.Fatalf("expected error in stderr, got %q", stderr)
 	}
@@ -96,7 +110,7 @@ func TestScriptSyntaxError(t *testing.T) {
 func TestScriptFile(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "test.star")
-	os.WriteFile(path, []byte(`print("from file")`), 0644)
+	mustNoErr(t, os.WriteFile(path, []byte(`print("from file")`), 0644))
 
 	out := captureOutput(func() {
 		code := runScript("", path, nil, testTimeout)
@@ -126,64 +140,42 @@ while True:
 }
 
 func TestScriptTopLevelControl(t *testing.T) {
-	out := captureOutput(func() {
-		code := runScript(`
+	out := mustRunScript(t, `
 if True:
     print("ok")
-`, "", nil, testTimeout)
-		if code != 0 {
-			t.Fatalf("expected exit 0, got %d", code)
-		}
-	})
+`)
 	if strings.TrimSpace(out) != "ok" {
 		t.Fatalf("expected 'ok', got %q", out)
 	}
 }
 
 func TestScriptSets(t *testing.T) {
-	out := captureOutput(func() {
-		code := runScript(`s = set([1, 2, 3]); print(len(s))`, "", nil, testTimeout)
-		if code != 0 {
-			t.Fatalf("expected exit 0, got %d", code)
-		}
-	})
+	out := mustRunScript(t, `s = set([1, 2, 3]); print(len(s))`)
 	if strings.TrimSpace(out) != "3" {
 		t.Fatalf("expected '3', got %q", out)
 	}
 }
 
 func TestScriptWhile(t *testing.T) {
-	out := captureOutput(func() {
-		code := runScript(`
+	out := mustRunScript(t, `
 x = 0
 while x < 5:
     x += 1
 print(x)
-`, "", nil, testTimeout)
-		if code != 0 {
-			t.Fatalf("expected exit 0, got %d", code)
-		}
-	})
+`)
 	if strings.TrimSpace(out) != "5" {
 		t.Fatalf("expected '5', got %q", out)
 	}
 }
 
-// ---------------------------------------------------------------------------
-// Increment 2 — open() + Profile + Stack + Frame
-// ---------------------------------------------------------------------------
+// open() + Profile + Stack + Frame
 
 func TestOpenJFR(t *testing.T) {
-	out := captureOutput(func() {
-		code := runScript(fmt.Sprintf(`
+	out := mustRunScript(t, fmt.Sprintf(`
 p = open(%q)
 print(p.samples)
 print(p.event)
-`, scriptFixture("cpu.jfr")), "", nil, testTimeout)
-		if code != 0 {
-			t.Fatalf("expected exit 0, got %d", code)
-		}
-	})
+`, scriptFixture("cpu.jfr")))
 	lines := strings.Split(strings.TrimSpace(out), "\n")
 	if len(lines) < 2 {
 		t.Fatalf("expected 2 lines, got %q", out)
@@ -198,16 +190,11 @@ print(p.event)
 }
 
 func TestOpenJFRWall(t *testing.T) {
-	out := captureOutput(func() {
-		code := runScript(fmt.Sprintf(`
+	out := mustRunScript(t, fmt.Sprintf(`
 p = open(%q, event="wall")
 print(p.event)
 print(p.samples)
-`, scriptFixture("wall.jfr")), "", nil, testTimeout)
-		if code != 0 {
-			t.Fatalf("expected exit 0, got %d", code)
-		}
-	})
+`, scriptFixture("wall.jfr")))
 	lines := strings.Split(strings.TrimSpace(out), "\n")
 	if len(lines) < 2 {
 		t.Fatalf("expected 2 lines, got %q", out)
@@ -221,17 +208,12 @@ print(p.samples)
 }
 
 func TestOpenJFRMultiEvents(t *testing.T) {
-	out := captureOutput(func() {
-		code := runScript(fmt.Sprintf(`
+	out := mustRunScript(t, fmt.Sprintf(`
 p = open(%q)
 print(len(p.events))
 for e in p.events:
     print(e)
-`, scriptFixture("multi.jfr")), "", nil, testTimeout)
-		if code != 0 {
-			t.Fatalf("expected exit 0, got %d", code)
-		}
-	})
+`, scriptFixture("multi.jfr")))
 	lines := strings.Split(strings.TrimSpace(out), "\n")
 	if len(lines) < 2 {
 		t.Fatalf("expected multiple events, got %q", out)
@@ -239,16 +221,11 @@ for e in p.events:
 }
 
 func TestOpenCollapsed(t *testing.T) {
-	out := captureOutput(func() {
-		code := runScript(fmt.Sprintf(`
+	out := mustRunScript(t, fmt.Sprintf(`
 p = open(%q)
 print(p.samples)
 print(p.duration)
-`, scriptFixture("perf.collapsed")), "", nil, testTimeout)
-		if code != 0 {
-			t.Fatalf("expected exit 0, got %d", code)
-		}
-	})
+`, scriptFixture("perf.collapsed")))
 	lines := strings.Split(strings.TrimSpace(out), "\n")
 	if len(lines) < 2 {
 		t.Fatalf("expected 2 lines, got %q", out)
@@ -264,21 +241,11 @@ print(p.duration)
 func TestOpenStartEnd(t *testing.T) {
 	// Open the full profile first.
 	var fullSamples string
-	out := captureOutput(func() {
-		code := runScript(fmt.Sprintf(`p = open(%q); print(p.samples)`, scriptFixture("cpu.jfr")), "", nil, testTimeout)
-		if code != 0 {
-			t.Fatalf("expected exit 0, got %d", code)
-		}
-	})
+	out := mustRunScript(t, fmt.Sprintf(`p = open(%q); print(p.samples)`, scriptFixture("cpu.jfr")))
 	fullSamples = strings.TrimSpace(out)
 
 	// Open with a time window.
-	out = captureOutput(func() {
-		code := runScript(fmt.Sprintf(`p = open(%q, start="1s", end="5s"); print(p.samples)`, scriptFixture("cpu.jfr")), "", nil, testTimeout)
-		if code != 0 {
-			t.Fatalf("expected exit 0, got %d", code)
-		}
-	})
+	out = mustRunScript(t, fmt.Sprintf(`p = open(%q, start="1s", end="5s"); print(p.samples)`, scriptFixture("cpu.jfr")))
 	windowSamples := strings.TrimSpace(out)
 	if windowSamples == fullSamples {
 		t.Logf("warning: time window did not reduce samples (recording may be too short)")
@@ -286,8 +253,7 @@ func TestOpenStartEnd(t *testing.T) {
 }
 
 func TestOpenStartEndTimelineScope(t *testing.T) {
-	out := captureOutput(func() {
-		code := runScript(fmt.Sprintf(`
+	out := mustRunScript(t, fmt.Sprintf(`
 p = open(%q, start="1s", end="5s")
 print(p.start)
 print(p.end)
@@ -295,11 +261,7 @@ buckets = p.timeline(resolution="1s")
 print(len(buckets))
 print(buckets[0].label)
 print(buckets[len(buckets)-1].label)
-`, scriptFixture("cpu.jfr")), "", nil, testTimeout)
-		if code != 0 {
-			t.Fatalf("expected exit 0, got %d", code)
-		}
-	})
+`, scriptFixture("cpu.jfr")))
 	lines := strings.Split(strings.TrimSpace(out), "\n")
 	if len(lines) != 5 {
 		t.Fatalf("expected 5 lines, got %d: %q", len(lines), out)
@@ -322,19 +284,14 @@ print(buckets[len(buckets)-1].label)
 }
 
 func TestOpenStartOnlyTimelineScope(t *testing.T) {
-	out := captureOutput(func() {
-		code := runScript(fmt.Sprintf(`
+	out := mustRunScript(t, fmt.Sprintf(`
 p = open(%q, start="2s")
 print(p.start)
 buckets = p.timeline(resolution="1s")
 print(len(buckets))
 print(buckets[0].label)
 print(buckets[len(buckets)-1].label)
-`, scriptFixture("cpu.jfr")), "", nil, testTimeout)
-		if code != 0 {
-			t.Fatalf("expected exit 0, got %d", code)
-		}
-	})
+`, scriptFixture("cpu.jfr")))
 	lines := strings.Split(strings.TrimSpace(out), "\n")
 	if len(lines) != 4 {
 		t.Fatalf("expected 4 lines, got %d: %q", len(lines), out)
@@ -354,19 +311,14 @@ print(buckets[len(buckets)-1].label)
 }
 
 func TestOpenEndOnlyTimelineScope(t *testing.T) {
-	out := captureOutput(func() {
-		code := runScript(fmt.Sprintf(`
+	out := mustRunScript(t, fmt.Sprintf(`
 p = open(%q, end="3s")
 print(p.end)
 buckets = p.timeline(resolution="1s")
 print(len(buckets))
 print(buckets[0].label)
 print(buckets[len(buckets)-1].label)
-`, scriptFixture("cpu.jfr")), "", nil, testTimeout)
-		if code != 0 {
-			t.Fatalf("expected exit 0, got %d", code)
-		}
-	})
+`, scriptFixture("cpu.jfr")))
 	lines := strings.Split(strings.TrimSpace(out), "\n")
 	if len(lines) != 4 {
 		t.Fatalf("expected 4 lines, got %d: %q", len(lines), out)
@@ -386,44 +338,28 @@ print(buckets[len(buckets)-1].label)
 }
 
 func TestOpenStartAfterEnd(t *testing.T) {
-	stderr := captureStream(&os.Stderr, func() {
-		code := runScript(fmt.Sprintf(`p = open(%q, start="5s", end="1s")`, scriptFixture("cpu.jfr")), "", nil, testTimeout)
-		if code == 0 {
-			t.Fatalf("expected error for start > end")
-		}
-	})
+	stderr := runScriptExpectFail(t, fmt.Sprintf(`p = open(%q, start="5s", end="1s")`, scriptFixture("cpu.jfr")))
 	if !strings.Contains(stderr, "end must be >= start") {
 		t.Fatalf("expected 'end must be >= start' in stderr, got %q", stderr)
 	}
 }
 
 func TestOpenNotFound(t *testing.T) {
-	stderr := captureStream(&os.Stderr, func() {
-		code := runScript(`p = open("nonexistent.jfr")`, "", nil, testTimeout)
-		if code == 0 {
-			t.Fatalf("expected error for nonexistent file")
-		}
-	})
+	stderr := runScriptExpectFail(t, `p = open("nonexistent.jfr")`)
 	if !strings.Contains(stderr, "error") {
 		t.Fatalf("expected error in stderr, got %q", stderr)
 	}
 }
 
 func TestOpenBadEvent(t *testing.T) {
-	stderr := captureStream(&os.Stderr, func() {
-		code := runScript(fmt.Sprintf(`p = open(%q, event="bogus")`, scriptFixture("cpu.jfr")), "", nil, testTimeout)
-		if code == 0 {
-			t.Fatalf("expected error for bad event type")
-		}
-	})
+	stderr := runScriptExpectFail(t, fmt.Sprintf(`p = open(%q, event="bogus")`, scriptFixture("cpu.jfr")))
 	if !strings.Contains(stderr, "bogus") || !strings.Contains(stderr, "error") {
 		t.Fatalf("expected error mentioning bogus, got %q", stderr)
 	}
 }
 
 func TestProfileFields(t *testing.T) {
-	out := captureOutput(func() {
-		code := runScript(fmt.Sprintf(`
+	out := mustRunScript(t, fmt.Sprintf(`
 p = open(%q)
 print(type(p.stacks))
 print(type(p.samples))
@@ -431,11 +367,7 @@ print(type(p.duration))
 print(type(p.event))
 print(type(p.events))
 print(type(p.path))
-`, scriptFixture("cpu.jfr")), "", nil, testTimeout)
-		if code != 0 {
-			t.Fatalf("expected exit 0, got %d", code)
-		}
-	})
+`, scriptFixture("cpu.jfr")))
 	lines := strings.Split(strings.TrimSpace(out), "\n")
 	expected := []string{"list", "int", "float", "string", "list", "string"}
 	for i, exp := range expected {
@@ -449,8 +381,7 @@ print(type(p.path))
 }
 
 func TestStackFields(t *testing.T) {
-	out := captureOutput(func() {
-		code := runScript(fmt.Sprintf(`
+	out := mustRunScript(t, fmt.Sprintf(`
 p = open(%q)
 s = p.stacks[0]
 print(type(s.frames))
@@ -459,11 +390,7 @@ print(type(s.samples))
 print(s.depth)
 print(type(s.leaf))
 print(type(s.root))
-`, scriptFixture("cpu.jfr")), "", nil, testTimeout)
-		if code != 0 {
-			t.Fatalf("expected exit 0, got %d", code)
-		}
-	})
+`, scriptFixture("cpu.jfr")))
 	lines := strings.Split(strings.TrimSpace(out), "\n")
 	if len(lines) < 6 {
 		t.Fatalf("expected 6 lines, got %q", out)
@@ -488,8 +415,7 @@ func TestFrameFieldsJava(t *testing.T) {
 	})
 	p := newStarlarkProfile(sf, nil, "cpu", "test")
 
-	out := captureOutput(func() {
-		code := runScript(`
+	out := mustRunScript(t, `
 s = p.stacks[0]
 f = s.frames[0]
 print(f.name)
@@ -498,11 +424,7 @@ print(f.pkg)
 print(f.cls)
 print(f.method)
 print(f.line)
-`, "", nil, testTimeout, withPredeclared("p", p))
-		if code != 0 {
-			t.Fatalf("expected exit 0, got %d", code)
-		}
-	})
+`, withPredeclared("p", p))
 	lines := strings.Split(strings.TrimSpace(out), "\n")
 	expects := []string{"App.process", "com.example.App.process", "com.example", "App", "process", "42"}
 	for i, exp := range expects {
@@ -521,17 +443,12 @@ func TestFrameFieldsNative(t *testing.T) {
 	})
 	p := newStarlarkProfile(sf, nil, "cpu", "test")
 
-	out := captureOutput(func() {
-		code := runScript(`
+	out := mustRunScript(t, `
 f = p.stacks[0].frames[0]
 print("name=" + f.name)
 print("pkg=" + f.pkg)
 print("cls=" + f.cls)
-`, "", nil, testTimeout, withPredeclared("p", p))
-		if code != 0 {
-			t.Fatalf("expected exit 0, got %d", code)
-		}
-	})
+`, withPredeclared("p", p))
 	lines := strings.Split(strings.TrimSpace(out), "\n")
 	if len(lines) < 3 {
 		t.Fatalf("expected 3 lines, got %d: %q", len(lines), out)
@@ -553,18 +470,13 @@ func TestFrameFieldsKernel(t *testing.T) {
 	})
 	p := newStarlarkProfile(sf, nil, "cpu", "test")
 
-	out := captureOutput(func() {
-		code := runScript(`
+	out := mustRunScript(t, `
 f = p.stacks[0].frames[0]
 print("name=" + f.name)
 print("pkg=" + f.pkg)
 print("cls=" + f.cls)
 print("method=" + f.method)
-`, "", nil, testTimeout, withPredeclared("p", p))
-		if code != 0 {
-			t.Fatalf("expected exit 0, got %d", code)
-		}
-	})
+`, withPredeclared("p", p))
 	lines := strings.Split(strings.TrimSpace(out), "\n")
 	if len(lines) < 4 {
 		t.Fatalf("expected 4 lines, got %d: %q", len(lines), out)
@@ -584,8 +496,7 @@ print("method=" + f.method)
 }
 
 func TestFrameLine(t *testing.T) {
-	out := captureOutput(func() {
-		code := runScript(fmt.Sprintf(`
+	out := mustRunScript(t, fmt.Sprintf(`
 p = open(%q)
 found = False
 for s in p.stacks:
@@ -596,11 +507,7 @@ for s in p.stacks:
             print(f.name, f.line)
             found = True
             break
-`, scriptFixture("cpu.jfr")), "", nil, testTimeout)
-		if code != 0 {
-			t.Fatalf("expected exit 0, got %d", code)
-		}
-	})
+`, scriptFixture("cpu.jfr")))
 	out = strings.TrimSpace(out)
 	if out == "" {
 		t.Log("no frames with line numbers in cpu.jfr (this is OK if profiler didn't capture lines)")
@@ -608,21 +515,14 @@ for s in p.stacks:
 }
 
 func TestProfileStacksImmutable(t *testing.T) {
-	stderr := captureStream(&os.Stderr, func() {
-		code := runScript(fmt.Sprintf(`
+	stderr := runScriptExpectFail(t, fmt.Sprintf(`
 p = open(%q)
 p.stacks.append("bad")
-`, scriptFixture("cpu.jfr")), "", nil, testTimeout)
-		if code == 0 {
-			t.Fatalf("expected error when modifying frozen stacks")
-		}
-	})
+`, scriptFixture("cpu.jfr")))
 	_ = stderr // error is expected
 }
 
-// ---------------------------------------------------------------------------
-// Increment 3 — Stack methods
-// ---------------------------------------------------------------------------
+// Stack methods
 
 func testProfile() *starlarkProfile {
 	sf := makeStackFile([]stack{
@@ -635,16 +535,11 @@ func testProfile() *starlarkProfile {
 
 func TestStackHas(t *testing.T) {
 	p := testProfile()
-	out := captureOutput(func() {
-		code := runScript(`
+	out := mustRunScript(t, `
 s = p.stacks[0]
 print(s.has("HashMap.put"))
 print(s.has("NonExistent"))
-`, "", nil, testTimeout, withPredeclared("p", p))
-		if code != 0 {
-			t.Fatalf("expected exit 0, got %d", code)
-		}
-	})
+`, withPredeclared("p", p))
 	lines := strings.Split(strings.TrimSpace(out), "\n")
 	if strings.TrimSpace(lines[0]) != "True" {
 		t.Fatalf("expected True for HashMap.put, got %q", lines[0])
@@ -656,12 +551,7 @@ print(s.has("NonExistent"))
 
 func TestStackHasShortName(t *testing.T) {
 	p := testProfile()
-	out := captureOutput(func() {
-		code := runScript(`print(p.stacks[0].has("HashMap"))`, "", nil, testTimeout, withPredeclared("p", p))
-		if code != 0 {
-			t.Fatalf("expected exit 0, got %d", code)
-		}
-	})
+	out := mustRunScript(t, `print(p.stacks[0].has("HashMap"))`, withPredeclared("p", p))
 	if strings.TrimSpace(out) != "True" {
 		t.Fatalf("expected True, got %q", out)
 	}
@@ -669,15 +559,10 @@ func TestStackHasShortName(t *testing.T) {
 
 func TestStackHasSeq(t *testing.T) {
 	p := testProfile()
-	out := captureOutput(func() {
-		code := runScript(`
+	out := mustRunScript(t, `
 s = p.stacks[0]
 print(s.has_seq("Server.handle", "HashMap.put"))
-`, "", nil, testTimeout, withPredeclared("p", p))
-		if code != 0 {
-			t.Fatalf("expected exit 0, got %d", code)
-		}
-	})
+`, withPredeclared("p", p))
 	if strings.TrimSpace(out) != "True" {
 		t.Fatalf("expected True, got %q", out)
 	}
@@ -685,15 +570,10 @@ print(s.has_seq("Server.handle", "HashMap.put"))
 
 func TestStackHasSeqNonAdjacent(t *testing.T) {
 	p := testProfile()
-	out := captureOutput(func() {
-		code := runScript(`
+	out := mustRunScript(t, `
 s = p.stacks[0]
 print(s.has_seq("Thread.run", "HashMap.put"))
-`, "", nil, testTimeout, withPredeclared("p", p))
-		if code != 0 {
-			t.Fatalf("expected exit 0, got %d", code)
-		}
-	})
+`, withPredeclared("p", p))
 	if strings.TrimSpace(out) != "True" {
 		t.Fatalf("expected True, got %q", out)
 	}
@@ -701,15 +581,10 @@ print(s.has_seq("Thread.run", "HashMap.put"))
 
 func TestStackHasSeqWrongOrder(t *testing.T) {
 	p := testProfile()
-	out := captureOutput(func() {
-		code := runScript(`
+	out := mustRunScript(t, `
 s = p.stacks[0]
 print(s.has_seq("HashMap.put", "Server.handle"))
-`, "", nil, testTimeout, withPredeclared("p", p))
-		if code != 0 {
-			t.Fatalf("expected exit 0, got %d", code)
-		}
-	})
+`, withPredeclared("p", p))
 	if strings.TrimSpace(out) != "False" {
 		t.Fatalf("expected False, got %q", out)
 	}
@@ -717,12 +592,7 @@ print(s.has_seq("HashMap.put", "Server.handle"))
 
 func TestStackHasSeqSingle(t *testing.T) {
 	p := testProfile()
-	out := captureOutput(func() {
-		code := runScript(`print(p.stacks[0].has_seq("HashMap.put"))`, "", nil, testTimeout, withPredeclared("p", p))
-		if code != 0 {
-			t.Fatalf("expected exit 0, got %d", code)
-		}
-	})
+	out := mustRunScript(t, `print(p.stacks[0].has_seq("HashMap.put"))`, withPredeclared("p", p))
 	if strings.TrimSpace(out) != "True" {
 		t.Fatalf("expected True, got %q", out)
 	}
@@ -730,18 +600,13 @@ func TestStackHasSeqSingle(t *testing.T) {
 
 func TestStackAbove(t *testing.T) {
 	p := testProfile()
-	out := captureOutput(func() {
-		code := runScript(`
+	out := mustRunScript(t, `
 s = p.stacks[0]
 above = s.above("Server.handle")
 print(len(above))
 for f in above:
     print(f.name)
-`, "", nil, testTimeout, withPredeclared("p", p))
-		if code != 0 {
-			t.Fatalf("expected exit 0, got %d", code)
-		}
-	})
+`, withPredeclared("p", p))
 	lines := strings.Split(strings.TrimSpace(out), "\n")
 	if strings.TrimSpace(lines[0]) != "2" {
 		t.Fatalf("expected 2 frames above, got %q", lines[0])
@@ -756,12 +621,7 @@ for f in above:
 
 func TestStackAboveNoMatch(t *testing.T) {
 	p := testProfile()
-	out := captureOutput(func() {
-		code := runScript(`print(len(p.stacks[0].above("NonExistent")))`, "", nil, testTimeout, withPredeclared("p", p))
-		if code != 0 {
-			t.Fatalf("expected exit 0, got %d", code)
-		}
-	})
+	out := mustRunScript(t, `print(len(p.stacks[0].above("NonExistent")))`, withPredeclared("p", p))
 	if strings.TrimSpace(out) != "0" {
 		t.Fatalf("expected 0, got %q", out)
 	}
@@ -769,18 +629,13 @@ func TestStackAboveNoMatch(t *testing.T) {
 
 func TestStackBelow(t *testing.T) {
 	p := testProfile()
-	out := captureOutput(func() {
-		code := runScript(`
+	out := mustRunScript(t, `
 s = p.stacks[0]
 below = s.below("HashMap.put")
 print(len(below))
 for f in below:
     print(f.name)
-`, "", nil, testTimeout, withPredeclared("p", p))
-		if code != 0 {
-			t.Fatalf("expected exit 0, got %d", code)
-		}
-	})
+`, withPredeclared("p", p))
 	lines := strings.Split(strings.TrimSpace(out), "\n")
 	if strings.TrimSpace(lines[0]) != "3" {
 		t.Fatalf("expected 3 frames below, got %q", lines[0])
@@ -789,12 +644,7 @@ for f in below:
 
 func TestStackBelowNoMatch(t *testing.T) {
 	p := testProfile()
-	out := captureOutput(func() {
-		code := runScript(`print(len(p.stacks[0].below("NonExistent")))`, "", nil, testTimeout, withPredeclared("p", p))
-		if code != 0 {
-			t.Fatalf("expected exit 0, got %d", code)
-		}
-	})
+	out := mustRunScript(t, `print(len(p.stacks[0].below("NonExistent")))`, withPredeclared("p", p))
 	if strings.TrimSpace(out) != "0" {
 		t.Fatalf("expected 0, got %q", out)
 	}
@@ -802,18 +652,13 @@ func TestStackBelowNoMatch(t *testing.T) {
 
 func TestStackAboveBelowEdge(t *testing.T) {
 	p := testProfile()
-	out := captureOutput(func() {
-		code := runScript(`
+	out := mustRunScript(t, `
 s = p.stacks[0]
 # Match at leaf — above is empty
 print(len(s.above("HashMap.put")))
 # Match at root — below is empty
 print(len(s.below("Thread.run")))
-`, "", nil, testTimeout, withPredeclared("p", p))
-		if code != 0 {
-			t.Fatalf("expected exit 0, got %d", code)
-		}
-	})
+`, withPredeclared("p", p))
 	lines := strings.Split(strings.TrimSpace(out), "\n")
 	if strings.TrimSpace(lines[0]) != "0" {
 		t.Fatalf("expected 0 frames above leaf, got %q", lines[0])
@@ -829,17 +674,12 @@ func TestStackMethodsEmptyStack(t *testing.T) {
 	})
 	p := newStarlarkProfile(sf, nil, "cpu", "test")
 
-	out := captureOutput(func() {
-		code := runScript(`
+	out := mustRunScript(t, `
 s = p.stacks[0]
 print(s.has("anything"))
 print(len(s.above("anything")))
 print(len(s.below("anything")))
-`, "", nil, testTimeout, withPredeclared("p", p))
-		if code != 0 {
-			t.Fatalf("expected exit 0, got %d", code)
-		}
-	})
+`, withPredeclared("p", p))
 	lines := strings.Split(strings.TrimSpace(out), "\n")
 	if strings.TrimSpace(lines[0]) != "False" {
 		t.Fatalf("expected False for has() on empty stack, got %q", lines[0])
@@ -852,22 +692,15 @@ print(len(s.below("anything")))
 	}
 }
 
-// ---------------------------------------------------------------------------
-// Increment 4 — Profile methods (hot, threads, filter, group_by)
-// ---------------------------------------------------------------------------
+// Profile methods (hot, threads, filter, group_by)
 
 func TestProfileHot(t *testing.T) {
 	p := testProfile()
-	out := captureOutput(func() {
-		code := runScript(`
+	out := mustRunScript(t, `
 methods = p.hot()
 print(len(methods))
 print(type(methods[0]))
-`, "", nil, testTimeout, withPredeclared("p", p))
-		if code != 0 {
-			t.Fatalf("expected exit 0, got %d", code)
-		}
-	})
+`, withPredeclared("p", p))
 	lines := strings.Split(strings.TrimSpace(out), "\n")
 	if strings.TrimSpace(lines[1]) != "Method" {
 		t.Fatalf("expected Method type, got %q", lines[1])
@@ -876,12 +709,7 @@ print(type(methods[0]))
 
 func TestProfileHotLimit(t *testing.T) {
 	p := testProfile()
-	out := captureOutput(func() {
-		code := runScript(`print(len(p.hot(2)))`, "", nil, testTimeout, withPredeclared("p", p))
-		if code != 0 {
-			t.Fatalf("expected exit 0, got %d", code)
-		}
-	})
+	out := mustRunScript(t, `print(len(p.hot(2)))`, withPredeclared("p", p))
 	if strings.TrimSpace(out) != "2" {
 		t.Fatalf("expected 2, got %q", out)
 	}
@@ -889,15 +717,10 @@ func TestProfileHotLimit(t *testing.T) {
 
 func TestProfileHotFQN(t *testing.T) {
 	p := testProfile()
-	out := captureOutput(func() {
-		code := runScript(`
+	out := mustRunScript(t, `
 m = p.hot(fqn=True)[0]
 print(m.name)
-`, "", nil, testTimeout, withPredeclared("p", p))
-		if code != 0 {
-			t.Fatalf("expected exit 0, got %d", code)
-		}
-	})
+`, withPredeclared("p", p))
 	name := strings.TrimSpace(out)
 	// FQN should contain dots (package separator).
 	if !strings.Contains(name, ".") {
@@ -908,12 +731,7 @@ print(m.name)
 func TestProfileHotEmpty(t *testing.T) {
 	sf := makeStackFile(nil)
 	p := newStarlarkProfile(sf, nil, "cpu", "test")
-	out := captureOutput(func() {
-		code := runScript(`print(len(p.hot()))`, "", nil, testTimeout, withPredeclared("p", p))
-		if code != 0 {
-			t.Fatalf("expected exit 0, got %d", code)
-		}
-	})
+	out := mustRunScript(t, `print(len(p.hot()))`, withPredeclared("p", p))
 	if strings.TrimSpace(out) != "0" {
 		t.Fatalf("expected 0, got %q", out)
 	}
@@ -921,8 +739,7 @@ func TestProfileHotEmpty(t *testing.T) {
 
 func TestMethodFields(t *testing.T) {
 	p := testProfile()
-	out := captureOutput(func() {
-		code := runScript(`
+	out := mustRunScript(t, `
 m = p.hot()[0]
 print(type(m.name))
 print(type(m.fqn))
@@ -932,35 +749,31 @@ print(type(m.total))
 print(type(m.total_pct))
 print(m.self > 0)
 print(m.self_pct > 0.0)
-`, "", nil, testTimeout, withPredeclared("p", p))
-		if code != 0 {
-			t.Fatalf("expected exit 0, got %d", code)
-		}
-	})
+print(m.name + "|" + m.fqn)
+`, withPredeclared("p", p))
 	lines := strings.Split(strings.TrimSpace(out), "\n")
 	expected := []string{"string", "string", "int", "float", "int", "float", "True", "True"}
 	for i, exp := range expected {
 		if i >= len(lines) {
-			t.Fatalf("expected %d lines, got %d", len(expected), len(lines))
+			t.Fatalf("expected %d lines, got %d", len(expected)+1, len(lines))
 		}
 		if strings.TrimSpace(lines[i]) != exp {
 			t.Fatalf("line %d: expected %q, got %q", i, exp, lines[i])
 		}
 	}
+	parts := strings.SplitN(strings.TrimSpace(lines[len(expected)]), "|", 2)
+	if len(parts) != 2 || parts[0] != "HashMap.put" || parts[1] != "java.util.HashMap.put" {
+		t.Fatalf("expected short name HashMap.put and fqn java.util.HashMap.put, got %q", lines[len(expected)])
+	}
 }
 
 func TestProfileHotSortTotal(t *testing.T) {
 	p := testProfile()
-	out := captureOutput(func() {
-		code := runScript(`
+	out := mustRunScript(t, `
 m = p.hot(sort="total")[0]
 print(m.name)
 print(m.total)
-`, "", nil, testTimeout, withPredeclared("p", p))
-		if code != 0 {
-			t.Fatalf("expected exit 0, got %d", code)
-		}
-	})
+`, withPredeclared("p", p))
 	lines := strings.Split(strings.TrimSpace(out), "\n")
 	// Top by total should be Thread.run or Server.handle (both total=15).
 	name := strings.TrimSpace(lines[0])
@@ -974,16 +787,11 @@ print(m.total)
 
 func TestProfileHotSortSelfExplicit(t *testing.T) {
 	p := testProfile()
-	out := captureOutput(func() {
-		code := runScript(`
+	out := mustRunScript(t, `
 m = p.hot(sort="self")[0]
 print(m.name)
 print(m.self)
-`, "", nil, testTimeout, withPredeclared("p", p))
-		if code != 0 {
-			t.Fatalf("expected exit 0, got %d", code)
-		}
-	})
+`, withPredeclared("p", p))
 	lines := strings.Split(strings.TrimSpace(out), "\n")
 	if strings.TrimSpace(lines[0]) != "HashMap.put" {
 		t.Fatalf("expected HashMap.put at top by self, got %q", lines[0])
@@ -995,12 +803,7 @@ print(m.self)
 
 func TestProfileHotSortInvalid(t *testing.T) {
 	p := testProfile()
-	stderr := captureStream(&os.Stderr, func() {
-		code := runScript(`p.hot(sort="bogus")`, "", nil, testTimeout, withPredeclared("p", p))
-		if code == 0 {
-			t.Fatalf("expected error for invalid sort value")
-		}
-	})
+	stderr := runScriptExpectFail(t, `p.hot(sort="bogus")`, withPredeclared("p", p))
 	if !strings.Contains(stderr, `sort must be "self" or "total"`) {
 		t.Fatalf("expected sort error message, got %q", stderr)
 	}
@@ -1008,17 +811,12 @@ func TestProfileHotSortInvalid(t *testing.T) {
 
 func TestProfileHotSortTotalWithN(t *testing.T) {
 	p := testProfile()
-	out := captureOutput(func() {
-		code := runScript(`
+	out := mustRunScript(t, `
 methods = p.hot(2, sort="total")
 print(len(methods))
 for m in methods:
     print(m.name, m.total)
-`, "", nil, testTimeout, withPredeclared("p", p))
-		if code != 0 {
-			t.Fatalf("expected exit 0, got %d", code)
-		}
-	})
+`, withPredeclared("p", p))
 	lines := strings.Split(strings.TrimSpace(out), "\n")
 	if strings.TrimSpace(lines[0]) != "2" {
 		t.Fatalf("expected 2 results, got %q", lines[0])
@@ -1027,16 +825,11 @@ for m in methods:
 
 func TestProfileThreads(t *testing.T) {
 	p := testProfile()
-	out := captureOutput(func() {
-		code := runScript(`
+	out := mustRunScript(t, `
 threads = p.threads()
 for th in threads:
     print(th.name, th.samples)
-`, "", nil, testTimeout, withPredeclared("p", p))
-		if code != 0 {
-			t.Fatalf("expected exit 0, got %d", code)
-		}
-	})
+`, withPredeclared("p", p))
 	if !strings.Contains(out, "worker-1") || !strings.Contains(out, "worker-2") {
 		t.Fatalf("expected worker threads, got %q", out)
 	}
@@ -1044,12 +837,7 @@ for th in threads:
 
 func TestProfileThreadsLimit(t *testing.T) {
 	p := testProfile()
-	out := captureOutput(func() {
-		code := runScript(`print(len(p.threads(1)))`, "", nil, testTimeout, withPredeclared("p", p))
-		if code != 0 {
-			t.Fatalf("expected exit 0, got %d", code)
-		}
-	})
+	out := mustRunScript(t, `print(len(p.threads(1)))`, withPredeclared("p", p))
 	if strings.TrimSpace(out) != "1" {
 		t.Fatalf("expected 1, got %q", out)
 	}
@@ -1057,17 +845,12 @@ func TestProfileThreadsLimit(t *testing.T) {
 
 func TestThreadFields(t *testing.T) {
 	p := testProfile()
-	out := captureOutput(func() {
-		code := runScript(`
+	out := mustRunScript(t, `
 th = p.threads()[0]
 print(type(th.name))
 print(type(th.samples))
 print(type(th.pct))
-`, "", nil, testTimeout, withPredeclared("p", p))
-		if code != 0 {
-			t.Fatalf("expected exit 0, got %d", code)
-		}
-	})
+`, withPredeclared("p", p))
 	lines := strings.Split(strings.TrimSpace(out), "\n")
 	expected := []string{"string", "int", "float"}
 	for i, exp := range expected {
@@ -1082,16 +865,11 @@ print(type(th.pct))
 
 func TestProfileFilter(t *testing.T) {
 	p := testProfile()
-	out := captureOutput(func() {
-		code := runScript(`
+	out := mustRunScript(t, `
 filtered = p.filter(lambda s: s.has("HashMap"))
 print(filtered.samples)
 print(p.samples)
-`, "", nil, testTimeout, withPredeclared("p", p))
-		if code != 0 {
-			t.Fatalf("expected exit 0, got %d", code)
-		}
-	})
+`, withPredeclared("p", p))
 	lines := strings.Split(strings.TrimSpace(out), "\n")
 	if strings.TrimSpace(lines[0]) != "10" {
 		t.Fatalf("expected filtered samples 10, got %q", lines[0])
@@ -1103,15 +881,10 @@ print(p.samples)
 
 func TestProfileFilterChain(t *testing.T) {
 	p := testProfile()
-	out := captureOutput(func() {
-		code := runScript(`
+	out := mustRunScript(t, `
 result = p.filter(lambda s: "worker" in s.thread).filter(lambda s: s.has("Server"))
 print(result.samples)
-`, "", nil, testTimeout, withPredeclared("p", p))
-		if code != 0 {
-			t.Fatalf("expected exit 0, got %d", code)
-		}
-	})
+`, withPredeclared("p", p))
 	// Both worker stacks have Server.handle.
 	if strings.TrimSpace(out) != "15" {
 		t.Fatalf("expected 15, got %q", out)
@@ -1120,15 +893,10 @@ print(result.samples)
 
 func TestProfileFilterAll(t *testing.T) {
 	p := testProfile()
-	out := captureOutput(func() {
-		code := runScript(`
+	out := mustRunScript(t, `
 result = p.filter(lambda s: s.has("NonExistent"))
 print(result.samples)
-`, "", nil, testTimeout, withPredeclared("p", p))
-		if code != 0 {
-			t.Fatalf("expected exit 0, got %d", code)
-		}
-	})
+`, withPredeclared("p", p))
 	if strings.TrimSpace(out) != "0" {
 		t.Fatalf("expected 0, got %q", out)
 	}
@@ -1136,15 +904,10 @@ print(result.samples)
 
 func TestProfileFilterPreserves(t *testing.T) {
 	p := testProfile()
-	out := captureOutput(func() {
-		code := runScript(`
+	out := mustRunScript(t, `
 _ = p.filter(lambda s: s.has("HashMap"))
 print(p.samples)
-`, "", nil, testTimeout, withPredeclared("p", p))
-		if code != 0 {
-			t.Fatalf("expected exit 0, got %d", code)
-		}
-	})
+`, withPredeclared("p", p))
 	if strings.TrimSpace(out) != "18" {
 		t.Fatalf("expected original unchanged at 18, got %q", out)
 	}
@@ -1152,16 +915,11 @@ print(p.samples)
 
 func TestProfileGroupBy(t *testing.T) {
 	p := testProfile()
-	out := captureOutput(func() {
-		code := runScript(`
+	out := mustRunScript(t, `
 groups = p.group_by(lambda s: s.thread if s.thread else None)
 for name in sorted(groups.keys()):
     print(name, groups[name].samples)
-`, "", nil, testTimeout, withPredeclared("p", p))
-		if code != 0 {
-			t.Fatalf("expected exit 0, got %d", code)
-		}
-	})
+`, withPredeclared("p", p))
 	if !strings.Contains(out, "worker-1 10") {
 		t.Fatalf("expected worker-1 with 10 samples, got %q", out)
 	}
@@ -1172,33 +930,21 @@ for name in sorted(groups.keys()):
 
 func TestProfileGroupByNone(t *testing.T) {
 	p := testProfile()
-	out := captureOutput(func() {
-		code := runScript(`
+	out := mustRunScript(t, `
 groups = p.group_by(lambda s: s.thread if s.thread else None)
 print(len(groups))
-`, "", nil, testTimeout, withPredeclared("p", p))
-		if code != 0 {
-			t.Fatalf("expected exit 0, got %d", code)
-		}
-	})
+`, withPredeclared("p", p))
 	// __do_softirq has empty thread → should be excluded
 	if strings.TrimSpace(out) != "2" {
 		t.Fatalf("expected 2 groups (no empty thread), got %q", out)
 	}
 }
 
-// ---------------------------------------------------------------------------
-// Increment 5 — emit(), match(), emit_all()
-// ---------------------------------------------------------------------------
+// emit(), match(), emit_all()
 
 func TestEmit(t *testing.T) {
 	p := testProfile()
-	out := captureOutput(func() {
-		code := runScript(`emit(p.stacks[0])`, "", nil, testTimeout, withPredeclared("p", p))
-		if code != 0 {
-			t.Fatalf("expected exit 0, got %d", code)
-		}
-	})
+	out := mustRunScript(t, `emit(p.stacks[0])`, withPredeclared("p", p))
 	line := strings.TrimSpace(out)
 	if !strings.HasPrefix(line, "[worker-1];") {
 		t.Fatalf("expected thread prefix, got %q", line)
@@ -1216,12 +962,7 @@ func TestEmitThread(t *testing.T) {
 		{frames: []string{"A", "B"}, lines: []uint32{0, 0}, count: 3, thread: "my-thread"},
 	})
 	p := newStarlarkProfile(sf, nil, "cpu", "test")
-	out := captureOutput(func() {
-		code := runScript(`emit(p.stacks[0])`, "", nil, testTimeout, withPredeclared("p", p))
-		if code != 0 {
-			t.Fatalf("expected exit 0, got %d", code)
-		}
-	})
+	out := mustRunScript(t, `emit(p.stacks[0])`, withPredeclared("p", p))
 	if strings.TrimSpace(out) != "[my-thread];A;B 3" {
 		t.Fatalf("expected '[my-thread];A;B 3', got %q", out)
 	}
@@ -1232,12 +973,7 @@ func TestEmitNoThread(t *testing.T) {
 		{frames: []string{"A", "B"}, lines: []uint32{0, 0}, count: 7, thread: ""},
 	})
 	p := newStarlarkProfile(sf, nil, "cpu", "test")
-	out := captureOutput(func() {
-		code := runScript(`emit(p.stacks[0])`, "", nil, testTimeout, withPredeclared("p", p))
-		if code != 0 {
-			t.Fatalf("expected exit 0, got %d", code)
-		}
-	})
+	out := mustRunScript(t, `emit(p.stacks[0])`, withPredeclared("p", p))
 	if strings.TrimSpace(out) != "A;B 7" {
 		t.Fatalf("expected 'A;B 7', got %q", out)
 	}
@@ -1245,12 +981,7 @@ func TestEmitNoThread(t *testing.T) {
 
 func TestEmitAll(t *testing.T) {
 	p := testProfile()
-	out := captureOutput(func() {
-		code := runScript(`emit_all(p)`, "", nil, testTimeout, withPredeclared("p", p))
-		if code != 0 {
-			t.Fatalf("expected exit 0, got %d", code)
-		}
-	})
+	out := mustRunScript(t, `emit_all(p)`, withPredeclared("p", p))
 	lines := strings.Split(strings.TrimSpace(out), "\n")
 	if len(lines) != 3 {
 		t.Fatalf("expected 3 lines (3 stacks), got %d: %q", len(lines), out)
@@ -1258,36 +989,21 @@ func TestEmitAll(t *testing.T) {
 }
 
 func TestMatch(t *testing.T) {
-	out := captureOutput(func() {
-		code := runScript(`print(match("com.example.Service", "example\\..*"))`, "", nil, testTimeout)
-		if code != 0 {
-			t.Fatalf("expected exit 0, got %d", code)
-		}
-	})
+	out := mustRunScript(t, `print(match("com.example.Service", "example\\..*"))`)
 	if strings.TrimSpace(out) != "True" {
 		t.Fatalf("expected True, got %q", out)
 	}
 }
 
 func TestMatchNoMatch(t *testing.T) {
-	out := captureOutput(func() {
-		code := runScript(`print(match("com.example.Service", "^foo"))`, "", nil, testTimeout)
-		if code != 0 {
-			t.Fatalf("expected exit 0, got %d", code)
-		}
-	})
+	out := mustRunScript(t, `print(match("com.example.Service", "^foo"))`)
 	if strings.TrimSpace(out) != "False" {
 		t.Fatalf("expected False, got %q", out)
 	}
 }
 
 func TestMatchInvalidRegex(t *testing.T) {
-	stderr := captureStream(&os.Stderr, func() {
-		code := runScript(`match("test", "[invalid")`, "", nil, testTimeout)
-		if code == 0 {
-			t.Fatalf("expected error for invalid regex")
-		}
-	})
+	stderr := runScriptExpectFail(t, `match("test", "[invalid")`)
 	if !strings.Contains(stderr, "error") {
 		t.Fatalf("expected error in stderr, got %q", stderr)
 	}
@@ -1295,16 +1011,11 @@ func TestMatchInvalidRegex(t *testing.T) {
 
 func TestPipeline(t *testing.T) {
 	p := testProfile()
-	out := captureOutput(func() {
-		code := runScript(`
+	out := mustRunScript(t, `
 for s in p.stacks:
     if s.has("HashMap"):
         emit(s)
-`, "", nil, testTimeout, withPredeclared("p", p))
-		if code != 0 {
-			t.Fatalf("expected exit 0, got %d", code)
-		}
-	})
+`, withPredeclared("p", p))
 	// Parse the emitted collapsed output.
 	line := strings.TrimSpace(out)
 	if !strings.Contains(line, "HashMap.put") {
@@ -1315,9 +1026,7 @@ for s in p.stacks:
 	}
 }
 
-// ---------------------------------------------------------------------------
-// Increment 6 — diff()
-// ---------------------------------------------------------------------------
+// diff()
 
 func TestDiff(t *testing.T) {
 	before := makeStackFile([]stack{
@@ -1330,15 +1039,10 @@ func TestDiff(t *testing.T) {
 	})
 	bProf := newStarlarkProfile(before, nil, "cpu", "before")
 	aProf := newStarlarkProfile(after, nil, "cpu", "after")
-	out := captureOutput(func() {
-		code := runScript(`
+	out := mustRunScript(t, `
 d = diff(a, b)
 print(len(d.all))
-`, "", nil, testTimeout, withPredeclared("a", bProf), withPredeclared("b", aProf))
-		if code != 0 {
-			t.Fatalf("expected exit 0, got %d", code)
-		}
-	})
+`, withPredeclared("a", bProf), withPredeclared("b", aProf))
 	n := strings.TrimSpace(out)
 	if n == "0" {
 		t.Fatalf("expected some diff entries, got 0")
@@ -1356,16 +1060,11 @@ func TestDiffRegressions(t *testing.T) {
 	})
 	bProf := newStarlarkProfile(before, nil, "cpu", "before")
 	aProf := newStarlarkProfile(after, nil, "cpu", "after")
-	out := captureOutput(func() {
-		code := runScript(`
+	out := mustRunScript(t, `
 d = diff(a, b)
 for e in d.regressions:
     print(e.name, e.delta > 0)
-`, "", nil, testTimeout, withPredeclared("a", bProf), withPredeclared("b", aProf))
-		if code != 0 {
-			t.Fatalf("expected exit 0, got %d", code)
-		}
-	})
+`, withPredeclared("a", bProf), withPredeclared("b", aProf))
 	if !strings.Contains(out, "True") {
 		t.Fatalf("expected regression with positive delta, got %q", out)
 	}
@@ -1382,16 +1081,11 @@ func TestDiffImprovements(t *testing.T) {
 	})
 	bProf := newStarlarkProfile(before, nil, "cpu", "before")
 	aProf := newStarlarkProfile(after, nil, "cpu", "after")
-	out := captureOutput(func() {
-		code := runScript(`
+	out := mustRunScript(t, `
 d = diff(a, b)
 for e in d.improvements:
     print(e.name, e.delta < 0)
-`, "", nil, testTimeout, withPredeclared("a", bProf), withPredeclared("b", aProf))
-		if code != 0 {
-			t.Fatalf("expected exit 0, got %d", code)
-		}
-	})
+`, withPredeclared("a", bProf), withPredeclared("b", aProf))
 	if !strings.Contains(out, "True") {
 		t.Fatalf("expected improvement with negative delta, got %q", out)
 	}
@@ -1407,16 +1101,11 @@ func TestDiffAdded(t *testing.T) {
 	})
 	bProf := newStarlarkProfile(before, nil, "cpu", "before")
 	aProf := newStarlarkProfile(after, nil, "cpu", "after")
-	out := captureOutput(func() {
-		code := runScript(`
+	out := mustRunScript(t, `
 d = diff(a, b)
 for e in d.added:
     print(e.name)
-`, "", nil, testTimeout, withPredeclared("a", bProf), withPredeclared("b", aProf))
-		if code != 0 {
-			t.Fatalf("expected exit 0, got %d", code)
-		}
-	})
+`, withPredeclared("a", bProf), withPredeclared("b", aProf))
 	if !strings.Contains(out, "NewMethod") {
 		t.Fatalf("expected NewMethod in added, got %q", out)
 	}
@@ -1432,16 +1121,11 @@ func TestDiffRemoved(t *testing.T) {
 	})
 	bProf := newStarlarkProfile(before, nil, "cpu", "before")
 	aProf := newStarlarkProfile(after, nil, "cpu", "after")
-	out := captureOutput(func() {
-		code := runScript(`
+	out := mustRunScript(t, `
 d = diff(a, b)
 for e in d.removed:
     print(e.name)
-`, "", nil, testTimeout, withPredeclared("a", bProf), withPredeclared("b", aProf))
-		if code != 0 {
-			t.Fatalf("expected exit 0, got %d", code)
-		}
-	})
+`, withPredeclared("a", bProf), withPredeclared("b", aProf))
 	if !strings.Contains(out, "OldMethod") {
 		t.Fatalf("expected OldMethod in removed, got %q", out)
 	}
@@ -1458,16 +1142,11 @@ func TestDiffAll(t *testing.T) {
 	})
 	bProf := newStarlarkProfile(before, nil, "cpu", "before")
 	aProf := newStarlarkProfile(after, nil, "cpu", "after")
-	out := captureOutput(func() {
-		code := runScript(`
+	out := mustRunScript(t, `
 d = diff(a, b)
 for e in d.all:
     print(e.name)
-`, "", nil, testTimeout, withPredeclared("a", bProf), withPredeclared("b", aProf))
-		if code != 0 {
-			t.Fatalf("expected exit 0, got %d", code)
-		}
-	})
+`, withPredeclared("a", bProf), withPredeclared("b", aProf))
 	lines := strings.Split(strings.TrimSpace(out), "\n")
 	if len(lines) < 2 {
 		t.Fatalf("expected at least 2 entries in all, got %d", len(lines))
@@ -1485,15 +1164,10 @@ func TestDiffMinDelta(t *testing.T) {
 	})
 	bProf := newStarlarkProfile(before, nil, "cpu", "before")
 	aProf := newStarlarkProfile(after, nil, "cpu", "after")
-	out := captureOutput(func() {
-		code := runScript(`
+	out := mustRunScript(t, `
 d = diff(a, b, min_delta=5.0)
 print(len(d.all))
-`, "", nil, testTimeout, withPredeclared("a", bProf), withPredeclared("b", aProf))
-		if code != 0 {
-			t.Fatalf("expected exit 0, got %d", code)
-		}
-	})
+`, withPredeclared("a", bProf), withPredeclared("b", aProf))
 	if strings.TrimSpace(out) != "0" {
 		t.Fatalf("expected 0 entries with high min_delta, got %q", out)
 	}
@@ -1510,8 +1184,7 @@ func TestDiffEntryFields(t *testing.T) {
 	})
 	bProf := newStarlarkProfile(before, nil, "cpu", "before")
 	aProf := newStarlarkProfile(after, nil, "cpu", "after")
-	out := captureOutput(func() {
-		code := runScript(`
+	out := mustRunScript(t, `
 d = diff(a, b)
 e = d.all[0]
 print(type(e.name))
@@ -1519,11 +1192,7 @@ print(type(e.fqn))
 print(type(e.before))
 print(type(e.after))
 print(type(e.delta))
-`, "", nil, testTimeout, withPredeclared("a", bProf), withPredeclared("b", aProf))
-		if code != 0 {
-			t.Fatalf("expected exit 0, got %d", code)
-		}
-	})
+`, withPredeclared("a", bProf), withPredeclared("b", aProf))
 	lines := strings.Split(strings.TrimSpace(out), "\n")
 	expected := []string{"string", "string", "float", "float", "float"}
 	for i, exp := range expected {
@@ -1542,15 +1211,10 @@ func TestDiffSameProfile(t *testing.T) {
 		{frames: []string{"B"}, lines: []uint32{0}, count: 50},
 	})
 	p := newStarlarkProfile(sf, nil, "cpu", "same")
-	out := captureOutput(func() {
-		code := runScript(`
+	out := mustRunScript(t, `
 d = diff(a, b)
 print(len(d.all))
-`, "", nil, testTimeout, withPredeclared("a", p), withPredeclared("b", p))
-		if code != 0 {
-			t.Fatalf("expected exit 0, got %d", code)
-		}
-	})
+`, withPredeclared("a", p), withPredeclared("b", p))
 	if strings.TrimSpace(out) != "0" {
 		t.Fatalf("expected 0 changes for same profile, got %q", out)
 	}
@@ -1569,17 +1233,12 @@ func TestDiffTop(t *testing.T) {
 	})
 	bProf := newStarlarkProfile(before, nil, "cpu", "before")
 	aProf := newStarlarkProfile(after, nil, "cpu", "after")
-	out := captureOutput(func() {
-		code := runScript(`
+	out := mustRunScript(t, `
 d = diff(a, b, top=1)
 print(len(d.regressions))
 print(len(d.improvements))
 print(len(d.all))
-`, "", nil, testTimeout, withPredeclared("a", bProf), withPredeclared("b", aProf))
-		if code != 0 {
-			t.Fatalf("expected exit 0, got %d", code)
-		}
-	})
+`, withPredeclared("a", bProf), withPredeclared("b", aProf))
 	lines := strings.Split(strings.TrimSpace(out), "\n")
 	if len(lines) != 3 {
 		t.Fatalf("expected 3 lines, got %d: %q", len(lines), out)
@@ -1609,15 +1268,10 @@ func TestDiffTopZero(t *testing.T) {
 	})
 	bProf := newStarlarkProfile(before, nil, "cpu", "before")
 	aProf := newStarlarkProfile(after, nil, "cpu", "after")
-	out := captureOutput(func() {
-		code := runScript(`
+	out := mustRunScript(t, `
 d = diff(a, b, top=0)
 print(len(d.all))
-`, "", nil, testTimeout, withPredeclared("a", bProf), withPredeclared("b", aProf))
-		if code != 0 {
-			t.Fatalf("expected exit 0, got %d", code)
-		}
-	})
+`, withPredeclared("a", bProf), withPredeclared("b", aProf))
 	n := strings.TrimSpace(out)
 	// top=0 means unlimited — B regresses (+20%), D improves (-20%), C unchanged (0% delta, filtered).
 	if n != "2" {
@@ -1637,17 +1291,12 @@ func TestDiffFQN(t *testing.T) {
 	})
 	bProf := newStarlarkProfile(before, nil, "cpu", "before")
 	aProf := newStarlarkProfile(after, nil, "cpu", "after")
-	out := captureOutput(func() {
-		code := runScript(`
+	out := mustRunScript(t, `
 d = diff(a, b, fqn=True)
 print(len(d.all))
 for e in d.all:
     print(e.name)
-`, "", nil, testTimeout, withPredeclared("a", bProf), withPredeclared("b", aProf))
-		if code != 0 {
-			t.Fatalf("expected exit 0, got %d", code)
-		}
-	})
+`, withPredeclared("a", bProf), withPredeclared("b", aProf))
 	lines := strings.Split(strings.TrimSpace(out), "\n")
 	if len(lines) < 2 {
 		t.Fatalf("expected at least 2 lines (count + entries), got %d: %q", len(lines), out)
@@ -1676,16 +1325,11 @@ func TestDiffFQNEntryNames(t *testing.T) {
 	})
 	bProf := newStarlarkProfile(before, nil, "cpu", "before")
 	aProf := newStarlarkProfile(after, nil, "cpu", "after")
-	out := captureOutput(func() {
-		code := runScript(`
+	out := mustRunScript(t, `
 d = diff(a, b, fqn=True)
 for e in d.all:
     print(e.name + "|" + e.fqn)
-`, "", nil, testTimeout, withPredeclared("a", bProf), withPredeclared("b", aProf))
-		if code != 0 {
-			t.Fatalf("expected exit 0, got %d", code)
-		}
-	})
+`, withPredeclared("a", bProf), withPredeclared("b", aProf))
 	lines := strings.Split(strings.TrimSpace(out), "\n")
 	for _, line := range lines {
 		parts := strings.SplitN(strings.TrimSpace(line), "|", 2)
@@ -1703,8 +1347,7 @@ for e in d.all:
 }
 
 func TestDiffTimelineWindowing(t *testing.T) {
-	out := captureOutput(func() {
-		code := runScript(fmt.Sprintf(`
+	out := mustRunScript(t, fmt.Sprintf(`
 p = open(%q)
 buckets = p.timeline(resolution="5s")
 if len(buckets) < 2:
@@ -1715,11 +1358,7 @@ d = diff(first, last)
 print(type(d))
 print(type(d.all))
 print("ok")
-`, scriptFixture("cpu.jfr")), "", nil, testTimeout)
-		if code != 0 {
-			t.Fatalf("expected exit 0, got %d", code)
-		}
-	})
+`, scriptFixture("cpu.jfr")))
 	lines := strings.Split(strings.TrimSpace(out), "\n")
 	if len(lines) < 3 {
 		t.Fatalf("expected 3 lines, got %d: %q", len(lines), out)
@@ -1736,8 +1375,7 @@ print("ok")
 }
 
 func TestDiffSplitWindowing(t *testing.T) {
-	out := captureOutput(func() {
-		code := runScript(fmt.Sprintf(`
+	out := mustRunScript(t, fmt.Sprintf(`
 p = open(%q)
 dur = p.duration
 if dur <= 0:
@@ -1747,11 +1385,7 @@ d = diff(parts[0], parts[1])
 print(type(d))
 print(type(d.regressions))
 print("ok")
-`, scriptFixture("cpu.jfr")), "", nil, testTimeout)
-		if code != 0 {
-			t.Fatalf("expected exit 0, got %d", code)
-		}
-	})
+`, scriptFixture("cpu.jfr")))
 	lines := strings.Split(strings.TrimSpace(out), "\n")
 	if len(lines) < 3 {
 		t.Fatalf("expected 3 lines, got %d: %q", len(lines), out)
@@ -1767,13 +1401,10 @@ print("ok")
 	}
 }
 
-// ---------------------------------------------------------------------------
-// Increment 7 — timeline(), split(), Bucket
-// ---------------------------------------------------------------------------
+// timeline(), split(), Bucket
 
 func TestTimeline(t *testing.T) {
-	out := captureOutput(func() {
-		code := runScript(fmt.Sprintf(`
+	out := mustRunScript(t, fmt.Sprintf(`
 p = open(%q)
 buckets = p.timeline()
 print(len(buckets))
@@ -1783,11 +1414,7 @@ if len(buckets) > 0:
     print(b.start >= 0)
     print(b.end > b.start)
     print(b.samples >= 0)
-`, scriptFixture("cpu.jfr")), "", nil, testTimeout)
-		if code != 0 {
-			t.Fatalf("expected exit 0, got %d", code)
-		}
-	})
+`, scriptFixture("cpu.jfr")))
 	lines := strings.Split(strings.TrimSpace(out), "\n")
 	if len(lines) < 1 {
 		t.Fatalf("expected output, got %q", out)
@@ -1802,16 +1429,11 @@ if len(buckets) > 0:
 }
 
 func TestTimelineResolution(t *testing.T) {
-	out := captureOutput(func() {
-		code := runScript(fmt.Sprintf(`
+	out := mustRunScript(t, fmt.Sprintf(`
 p = open(%q)
 buckets = p.timeline(resolution="1s")
 print(len(buckets))
-`, scriptFixture("cpu.jfr")), "", nil, testTimeout)
-		if code != 0 {
-			t.Fatalf("expected exit 0, got %d", code)
-		}
-	})
+`, scriptFixture("cpu.jfr")))
 	n := strings.TrimSpace(out)
 	if n == "0" {
 		t.Fatalf("expected buckets > 0")
@@ -1819,16 +1441,11 @@ print(len(buckets))
 }
 
 func TestTimelineBuckets(t *testing.T) {
-	out := captureOutput(func() {
-		code := runScript(fmt.Sprintf(`
+	out := mustRunScript(t, fmt.Sprintf(`
 p = open(%q)
 buckets = p.timeline(buckets=5)
 print(len(buckets))
-`, scriptFixture("cpu.jfr")), "", nil, testTimeout)
-		if code != 0 {
-			t.Fatalf("expected exit 0, got %d", code)
-		}
-	})
+`, scriptFixture("cpu.jfr")))
 	if strings.TrimSpace(out) != "5" {
 		t.Fatalf("expected 5 buckets, got %q", out)
 	}
@@ -1850,8 +1467,7 @@ p.timeline()
 }
 
 func TestBucketHot(t *testing.T) {
-	out := captureOutput(func() {
-		code := runScript(fmt.Sprintf(`
+	out := mustRunScript(t, fmt.Sprintf(`
 p = open(%q)
 buckets = p.timeline(buckets=5)
 for b in buckets:
@@ -1860,19 +1476,14 @@ for b in buckets:
         if len(top) > 0:
             print(top[0].name)
             break
-`, scriptFixture("cpu.jfr")), "", nil, testTimeout)
-		if code != 0 {
-			t.Fatalf("expected exit 0, got %d", code)
-		}
-	})
+`, scriptFixture("cpu.jfr")))
 	if strings.TrimSpace(out) == "" {
 		t.Fatalf("expected a hot method name, got empty")
 	}
 }
 
 func TestBucketHotSortTotal(t *testing.T) {
-	out := captureOutput(func() {
-		code := runScript(fmt.Sprintf(`
+	out := mustRunScript(t, fmt.Sprintf(`
 p = open(%q)
 buckets = p.timeline(buckets=5)
 for b in buckets:
@@ -1881,30 +1492,21 @@ for b in buckets:
         if len(top) > 0:
             print(top[0].name, top[0].total)
             break
-`, scriptFixture("cpu.jfr")), "", nil, testTimeout)
-		if code != 0 {
-			t.Fatalf("expected exit 0, got %d", code)
-		}
-	})
+`, scriptFixture("cpu.jfr")))
 	if strings.TrimSpace(out) == "" {
 		t.Fatalf("expected a hot method name, got empty")
 	}
 }
 
 func TestBucketStacks(t *testing.T) {
-	out := captureOutput(func() {
-		code := runScript(fmt.Sprintf(`
+	out := mustRunScript(t, fmt.Sprintf(`
 p = open(%q)
 buckets = p.timeline(buckets=5)
 for b in buckets:
     if b.samples > 0:
         print(len(b.stacks))
         break
-`, scriptFixture("cpu.jfr")), "", nil, testTimeout)
-		if code != 0 {
-			t.Fatalf("expected exit 0, got %d", code)
-		}
-	})
+`, scriptFixture("cpu.jfr")))
 	n := strings.TrimSpace(out)
 	if n == "" || n == "0" {
 		t.Fatalf("expected stacks > 0 in non-empty bucket, got %q", n)
@@ -1912,8 +1514,7 @@ for b in buckets:
 }
 
 func TestBucketFields(t *testing.T) {
-	out := captureOutput(func() {
-		code := runScript(fmt.Sprintf(`
+	out := mustRunScript(t, fmt.Sprintf(`
 p = open(%q)
 buckets = p.timeline(buckets=5)
 b = buckets[0]
@@ -1921,11 +1522,7 @@ print(type(b.start))
 print(type(b.end))
 print(type(b.samples))
 print(type(b.stacks))
-`, scriptFixture("cpu.jfr")), "", nil, testTimeout)
-		if code != 0 {
-			t.Fatalf("expected exit 0, got %d", code)
-		}
-	})
+`, scriptFixture("cpu.jfr")))
 	lines := strings.Split(strings.TrimSpace(out), "\n")
 	expected := []string{"float", "float", "int", "list"}
 	for i, exp := range expected {
@@ -1939,8 +1536,7 @@ print(type(b.stacks))
 }
 
 func TestSplit(t *testing.T) {
-	out := captureOutput(func() {
-		code := runScript(fmt.Sprintf(`
+	out := mustRunScript(t, fmt.Sprintf(`
 p = open(%q)
 parts = p.split([5.0])
 print(len(parts))
@@ -1949,11 +1545,7 @@ total = 0
 for part in parts:
     total += part.samples
 print(total == p.samples)
-`, scriptFixture("cpu.jfr")), "", nil, testTimeout)
-		if code != 0 {
-			t.Fatalf("expected exit 0, got %d", code)
-		}
-	})
+`, scriptFixture("cpu.jfr")))
 	lines := strings.Split(strings.TrimSpace(out), "\n")
 	if strings.TrimSpace(lines[0]) != "2" {
 		t.Fatalf("expected 2 parts, got %q", lines[0])
@@ -1967,85 +1559,55 @@ print(total == p.samples)
 }
 
 func TestSplitMultiple(t *testing.T) {
-	out := captureOutput(func() {
-		code := runScript(fmt.Sprintf(`
+	out := mustRunScript(t, fmt.Sprintf(`
 p = open(%q)
 parts = p.split([2.0, 4.0])
 print(len(parts))
-`, scriptFixture("cpu.jfr")), "", nil, testTimeout)
-		if code != 0 {
-			t.Fatalf("expected exit 0, got %d", code)
-		}
-	})
+`, scriptFixture("cpu.jfr")))
 	if strings.TrimSpace(out) != "3" {
 		t.Fatalf("expected 3 parts, got %q", out)
 	}
 }
 
 func TestSplitCollapsed(t *testing.T) {
-	stderr := captureStream(&os.Stderr, func() {
-		code := runScript(fmt.Sprintf(`
+	stderr := runScriptExpectFail(t, fmt.Sprintf(`
 p = open(%q)
 parts = p.split([5.0])
-`, scriptFixture("perf.collapsed")), "", nil, testTimeout)
-		if code == 0 {
-			t.Fatalf("expected error for split on collapsed text")
-		}
-	})
+`, scriptFixture("perf.collapsed")))
 	if !strings.Contains(stderr, "requires JFR") {
 		t.Fatalf("expected 'requires JFR' error, got %q", stderr)
 	}
 }
 
 func TestSplitUnsorted(t *testing.T) {
-	stderr := captureStream(&os.Stderr, func() {
-		code := runScript(fmt.Sprintf(`p = open(%q); p.split([4.0, 2.0])`, scriptFixture("cpu.jfr")), "", nil, testTimeout)
-		if code == 0 {
-			t.Fatalf("expected error for unsorted split times")
-		}
-	})
+	stderr := runScriptExpectFail(t, fmt.Sprintf(`p = open(%q); p.split([4.0, 2.0])`, scriptFixture("cpu.jfr")))
 	if !strings.Contains(stderr, "strictly increasing") {
 		t.Fatalf("expected 'strictly increasing' error, got %q", stderr)
 	}
 }
 
 func TestSplitNegative(t *testing.T) {
-	stderr := captureStream(&os.Stderr, func() {
-		code := runScript(fmt.Sprintf(`p = open(%q); p.split([-1.0])`, scriptFixture("cpu.jfr")), "", nil, testTimeout)
-		if code == 0 {
-			t.Fatalf("expected error for negative split time")
-		}
-	})
+	stderr := runScriptExpectFail(t, fmt.Sprintf(`p = open(%q); p.split([-1.0])`, scriptFixture("cpu.jfr")))
 	if !strings.Contains(stderr, "non-negative") {
 		t.Fatalf("expected 'non-negative' error, got %q", stderr)
 	}
 }
 
 func TestSplitDuplicate(t *testing.T) {
-	stderr := captureStream(&os.Stderr, func() {
-		code := runScript(fmt.Sprintf(`p = open(%q); p.split([5.0, 5.0])`, scriptFixture("cpu.jfr")), "", nil, testTimeout)
-		if code == 0 {
-			t.Fatalf("expected error for duplicate split times")
-		}
-	})
+	stderr := runScriptExpectFail(t, fmt.Sprintf(`p = open(%q); p.split([5.0, 5.0])`, scriptFixture("cpu.jfr")))
 	if !strings.Contains(stderr, "strictly increasing") {
 		t.Fatalf("expected 'strictly increasing' error, got %q", stderr)
 	}
 }
 
 func TestTimelineCached(t *testing.T) {
-	out := captureOutput(func() {
-		code := runScript(fmt.Sprintf(`
+	out := mustRunScript(t, fmt.Sprintf(`
 p = open(%q)
 b1 = p.timeline(buckets=5)
 b2 = p.timeline(buckets=5)
 print(len(b1))
 print(len(b2))
-`, scriptFixture("cpu.jfr")), "", nil, testTimeout)
-		if code != 0 {
-			t.Fatalf("expected exit 0, got %d", code)
-		}
-	})
+`, scriptFixture("cpu.jfr")))
 	lines := strings.Split(strings.TrimSpace(out), "\n")
 	if len(lines) < 2 || strings.TrimSpace(lines[0]) != strings.TrimSpace(lines[1]) {
 		t.Fatalf("expected same bucket count on both calls, got %q", out)
@@ -2077,19 +1639,14 @@ func TestTimelineFilteredProfile(t *testing.T) {
 	})
 	filtered := &starlarkProfile{sf: filteredSf, parsed: timed, timedParsed: timed, event: "cpu", path: "test.jfr"}
 
-	out := captureOutput(func() {
-		code := runScript(`
+	out := mustRunScript(t, `
 total = 0
 for b in p.timeline(buckets=2):
     total += b.samples
 print(total)
 print(p.samples)
 print(total == p.samples)
-`, "", nil, testTimeout, withPredeclared("p", filtered))
-		if code != 0 {
-			t.Fatalf("expected exit 0, got %d", code)
-		}
-	})
+`, withPredeclared("p", filtered))
 	lines := strings.Split(strings.TrimSpace(out), "\n")
 	if len(lines) < 3 {
 		t.Fatalf("expected 3 lines, got %q", out)
@@ -2123,8 +1680,7 @@ func TestSplitFilteredProfile(t *testing.T) {
 	})
 	filtered := &starlarkProfile{sf: filteredSf, parsed: timed, timedParsed: timed, event: "cpu", path: "test.jfr"}
 
-	out := captureOutput(func() {
-		code := runScript(`
+	out := mustRunScript(t, `
 parts = p.split([2.5])
 total = 0
 for part in parts:
@@ -2132,11 +1688,7 @@ for part in parts:
 print(total)
 print(p.samples)
 print(total == p.samples)
-`, "", nil, testTimeout, withPredeclared("p", filtered))
-		if code != 0 {
-			t.Fatalf("expected exit 0, got %d", code)
-		}
-	})
+`, withPredeclared("p", filtered))
 	lines := strings.Split(strings.TrimSpace(out), "\n")
 	if len(lines) < 3 {
 		t.Fatalf("expected 3 lines, got %q", out)
@@ -2172,8 +1724,7 @@ func TestSplitThenTimeline(t *testing.T) {
 	p := newStarlarkProfile(sf, timed, "cpu", "test.jfr")
 	p.timedParsed = timed
 
-	out := captureOutput(func() {
-		code := runScript(`
+	out := mustRunScript(t, `
 parts = p.split([5.0])
 # parts[1] should have 3 samples, all in [5s, 10s)
 print(parts[1].samples)
@@ -2182,11 +1733,7 @@ print(parts[1].samples)
 buckets = parts[1].timeline(buckets=2)
 for b in buckets:
     print(b.samples)
-`, "", nil, testTimeout, withPredeclared("p", p))
-		if code != 0 {
-			t.Fatalf("expected exit 0, got %d", code)
-		}
-	})
+`, withPredeclared("p", p))
 	lines := strings.Split(strings.TrimSpace(out), "\n")
 	if len(lines) < 3 {
 		t.Fatalf("expected 3 lines, got %q", out)
@@ -2231,8 +1778,7 @@ func TestSplitFilterTimeline(t *testing.T) {
 	p := newStarlarkProfile(sf, timed, "cpu", "test.jfr")
 	p.timedParsed = timed
 
-	out := captureOutput(func() {
-		code := runScript(`
+	out := mustRunScript(t, `
 parts = p.split([5.0])
 # parts[1] has 4 events (6s,7s,8s,9s), filter to A;B only → 2 events (6s,8s)
 filtered = parts[1].filter(lambda s: s.has("A"))
@@ -2244,11 +1790,7 @@ for b in filtered.timeline(buckets=2):
     total += b.samples
 print(total)
 print(total == filtered.samples)
-`, "", nil, testTimeout, withPredeclared("p", p))
-		if code != 0 {
-			t.Fatalf("expected exit 0, got %d", code)
-		}
-	})
+`, withPredeclared("p", p))
 	lines := strings.Split(strings.TrimSpace(out), "\n")
 	if len(lines) < 3 {
 		t.Fatalf("expected 3 lines, got %q", out)
@@ -2261,9 +1803,7 @@ print(total == filtered.samples)
 	}
 }
 
-// ---------------------------------------------------------------------------
-// Increment 8 — CLI integration tests
-// ---------------------------------------------------------------------------
+// CLI integration tests
 
 func TestCLIScript(t *testing.T) {
 	code, stdout, _ := runCLIForTest(t, []string{"script", "-c", `print("cli-hello")`}, nil)
@@ -2278,7 +1818,7 @@ func TestCLIScript(t *testing.T) {
 func TestCLIScriptFile(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "test.star")
-	os.WriteFile(path, []byte(`print("file-hello")`), 0644)
+	mustNoErr(t, os.WriteFile(path, []byte(`print("file-hello")`), 0644))
 
 	code, stdout, _ := runCLIForTest(t, []string{"script", path}, nil)
 	if code != 0 {
@@ -2362,9 +1902,7 @@ for m in p.hot(3):
 	}
 }
 
-// ---------------------------------------------------------------------------
 // Bucket.profile
-// ---------------------------------------------------------------------------
 
 func TestBucketProfile(t *testing.T) {
 	sf := makeStackFile([]stack{
@@ -2387,8 +1925,7 @@ func TestBucketProfile(t *testing.T) {
 	p := newStarlarkProfile(sf, timed, "cpu", "test.jfr")
 	p.timedParsed = timed
 
-	out := captureOutput(func() {
-		code := runScript(`
+	out := mustRunScript(t, `
 buckets = p.timeline(buckets=2)
 for b in buckets:
     if b.samples > 0:
@@ -2396,11 +1933,7 @@ for b in buckets:
         print(type(bp))
         print(bp.samples == b.samples)
         break
-`, "", nil, testTimeout, withPredeclared("p", p))
-		if code != 0 {
-			t.Fatalf("expected exit 0, got %d", code)
-		}
-	})
+`, withPredeclared("p", p))
 	lines := strings.Split(strings.TrimSpace(out), "\n")
 	if len(lines) < 2 {
 		t.Fatalf("expected 2 lines, got %q", out)
@@ -2432,17 +1965,12 @@ func TestBucketProfileFilter(t *testing.T) {
 	p := newStarlarkProfile(sf, timed, "cpu", "test.jfr")
 	p.timedParsed = timed
 
-	out := captureOutput(func() {
-		code := runScript(`
+	out := mustRunScript(t, `
 buckets = p.timeline(buckets=1)
 bp = buckets[0].profile
 filtered = bp.filter(lambda s: s.has("A"))
 print(filtered.samples)
-`, "", nil, testTimeout, withPredeclared("p", p))
-		if code != 0 {
-			t.Fatalf("expected exit 0, got %d", code)
-		}
-	})
+`, withPredeclared("p", p))
 	if strings.TrimSpace(out) != "5" {
 		t.Fatalf("expected 5 filtered samples, got %q", out)
 	}
@@ -2468,8 +1996,7 @@ func TestBucketProfileTimeline(t *testing.T) {
 	p := newStarlarkProfile(sf, timed, "cpu", "test.jfr")
 	p.timedParsed = timed
 
-	out := captureOutput(func() {
-		code := runScript(`
+	out := mustRunScript(t, `
 buckets = p.timeline(buckets=2)
 # Get the first non-empty bucket's profile and check its timeline
 for b in buckets:
@@ -2481,31 +2008,20 @@ for b in buckets:
             total += ib.samples
         print(total == b.samples)
         break
-`, "", nil, testTimeout, withPredeclared("p", p))
-		if code != 0 {
-			t.Fatalf("expected exit 0, got %d", code)
-		}
-	})
+`, withPredeclared("p", p))
 	if strings.TrimSpace(out) != "True" {
 		t.Fatalf("expected bucket profile timeline to match bucket samples, got %q", out)
 	}
 }
 
-// ---------------------------------------------------------------------------
 // Profile.tree / Profile.trace / Profile.callers
-// ---------------------------------------------------------------------------
 
 func TestProfileTree(t *testing.T) {
 	p := testProfile()
-	out := captureOutput(func() {
-		code := runScript(`
+	out := mustRunScript(t, `
 result = p.tree("Server.handle")
 print(result)
-`, "", nil, testTimeout, withPredeclared("p", p))
-		if code != 0 {
-			t.Fatalf("expected exit 0, got %d", code)
-		}
-	})
+`, withPredeclared("p", p))
 	if !strings.Contains(out, "Server.handle") {
 		t.Fatalf("expected tree output to contain Server.handle, got %q", out)
 	}
@@ -2516,15 +2032,10 @@ print(result)
 
 func TestProfileTreeNoMethod(t *testing.T) {
 	p := testProfile()
-	out := captureOutput(func() {
-		code := runScript(`
+	out := mustRunScript(t, `
 result = p.tree()
 print(result)
-`, "", nil, testTimeout, withPredeclared("p", p))
-		if code != 0 {
-			t.Fatalf("expected exit 0, got %d", code)
-		}
-	})
+`, withPredeclared("p", p))
 	// Root tree should contain Thread.run (root frame).
 	if !strings.Contains(out, "Thread.run") {
 		t.Fatalf("expected root tree to contain Thread.run, got %q", out)
@@ -2533,15 +2044,10 @@ print(result)
 
 func TestProfileTreeDepth(t *testing.T) {
 	p := testProfile()
-	out := captureOutput(func() {
-		code := runScript(`
+	out := mustRunScript(t, `
 result = p.tree("Server.handle", depth=1)
 print(result)
-`, "", nil, testTimeout, withPredeclared("p", p))
-		if code != 0 {
-			t.Fatalf("expected exit 0, got %d", code)
-		}
-	})
+`, withPredeclared("p", p))
 	// With depth=1, we should see Server.handle but NOT its grandchildren.
 	if !strings.Contains(out, "Server.handle") {
 		t.Fatalf("expected Server.handle in output, got %q", out)
@@ -2554,15 +2060,10 @@ print(result)
 
 func TestProfileTreeNoMatch(t *testing.T) {
 	p := testProfile()
-	out := captureOutput(func() {
-		code := runScript(`
+	out := mustRunScript(t, `
 result = p.tree("NonExistent")
 print(result)
-`, "", nil, testTimeout, withPredeclared("p", p))
-		if code != 0 {
-			t.Fatalf("expected exit 0, got %d", code)
-		}
-	})
+`, withPredeclared("p", p))
 	if !strings.Contains(out, "no stacks matching") {
 		t.Fatalf("expected 'no stacks matching' message, got %q", out)
 	}
@@ -2571,15 +2072,10 @@ print(result)
 func TestProfileTreeEmpty(t *testing.T) {
 	sf := makeStackFile(nil)
 	p := newStarlarkProfile(sf, nil, "cpu", "test")
-	out := captureOutput(func() {
-		code := runScript(`
+	out := mustRunScript(t, `
 result = p.tree("anything")
 print(repr(result))
-`, "", nil, testTimeout, withPredeclared("p", p))
-		if code != 0 {
-			t.Fatalf("expected exit 0, got %d", code)
-		}
-	})
+`, withPredeclared("p", p))
 	if !strings.Contains(out, `""`) {
 		t.Fatalf("expected empty string for empty profile tree, got %q", out)
 	}
@@ -2587,15 +2083,10 @@ print(repr(result))
 
 func TestProfileTrace(t *testing.T) {
 	p := testProfile()
-	out := captureOutput(func() {
-		code := runScript(`
+	out := mustRunScript(t, `
 result = p.trace("Server.handle")
 print(result)
-`, "", nil, testTimeout, withPredeclared("p", p))
-		if code != 0 {
-			t.Fatalf("expected exit 0, got %d", code)
-		}
-	})
+`, withPredeclared("p", p))
 	if !strings.Contains(out, "Server.handle") {
 		t.Fatalf("expected trace output to contain Server.handle, got %q", out)
 	}
@@ -2606,12 +2097,7 @@ print(result)
 
 func TestProfileTraceRequired(t *testing.T) {
 	p := testProfile()
-	stderr := captureStream(&os.Stderr, func() {
-		code := runScript(`p.trace()`, "", nil, testTimeout, withPredeclared("p", p))
-		if code == 0 {
-			t.Fatalf("expected error when method not provided to trace()")
-		}
-	})
+	stderr := runScriptExpectFail(t, `p.trace()`, withPredeclared("p", p))
 	if !strings.Contains(stderr, "method") {
 		t.Fatalf("expected error about missing method, got %q", stderr)
 	}
@@ -2619,12 +2105,7 @@ func TestProfileTraceRequired(t *testing.T) {
 
 func TestProfileTraceEmptyMethod(t *testing.T) {
 	p := testProfile()
-	stderr := captureStream(&os.Stderr, func() {
-		code := runScript(`p.trace("")`, "", nil, testTimeout, withPredeclared("p", p))
-		if code == 0 {
-			t.Fatalf("expected error for empty method string")
-		}
-	})
+	stderr := runScriptExpectFail(t, `p.trace("")`, withPredeclared("p", p))
 	if !strings.Contains(stderr, "non-empty") {
 		t.Fatalf("expected 'non-empty' error, got %q", stderr)
 	}
@@ -2632,15 +2113,10 @@ func TestProfileTraceEmptyMethod(t *testing.T) {
 
 func TestProfileTraceFQN(t *testing.T) {
 	p := testProfile()
-	out := captureOutput(func() {
-		code := runScript(`
+	out := mustRunScript(t, `
 result = p.trace("Server.handle", fqn=True)
 print(result)
-`, "", nil, testTimeout, withPredeclared("p", p))
-		if code != 0 {
-			t.Fatalf("expected exit 0, got %d", code)
-		}
-	})
+`, withPredeclared("p", p))
 	// FQN output should contain dots.
 	if !strings.Contains(out, "com.example") {
 		t.Fatalf("expected FQN with dots in trace output, got %q", out)
@@ -2649,15 +2125,10 @@ print(result)
 
 func TestProfileTraceNoMatch(t *testing.T) {
 	p := testProfile()
-	out := captureOutput(func() {
-		code := runScript(`
+	out := mustRunScript(t, `
 result = p.trace("NonExistent")
 print(result)
-`, "", nil, testTimeout, withPredeclared("p", p))
-		if code != 0 {
-			t.Fatalf("expected exit 0, got %d", code)
-		}
-	})
+`, withPredeclared("p", p))
 	if !strings.Contains(out, "no stacks matching") {
 		t.Fatalf("expected 'no stacks matching' message, got %q", out)
 	}
@@ -2665,15 +2136,10 @@ print(result)
 
 func TestProfileCallers(t *testing.T) {
 	p := testProfile()
-	out := captureOutput(func() {
-		code := runScript(`
+	out := mustRunScript(t, `
 result = p.callers("HashMap.put")
 print(result)
-`, "", nil, testTimeout, withPredeclared("p", p))
-		if code != 0 {
-			t.Fatalf("expected exit 0, got %d", code)
-		}
-	})
+`, withPredeclared("p", p))
 	if !strings.Contains(out, "HashMap.put") {
 		t.Fatalf("expected callers output to contain HashMap.put, got %q", out)
 	}
@@ -2685,12 +2151,7 @@ print(result)
 
 func TestProfileCallersRequired(t *testing.T) {
 	p := testProfile()
-	stderr := captureStream(&os.Stderr, func() {
-		code := runScript(`p.callers()`, "", nil, testTimeout, withPredeclared("p", p))
-		if code == 0 {
-			t.Fatalf("expected error when method not provided to callers()")
-		}
-	})
+	stderr := runScriptExpectFail(t, `p.callers()`, withPredeclared("p", p))
 	if !strings.Contains(stderr, "method") {
 		t.Fatalf("expected error about missing method, got %q", stderr)
 	}
@@ -2698,12 +2159,7 @@ func TestProfileCallersRequired(t *testing.T) {
 
 func TestProfileCallersEmptyMethod(t *testing.T) {
 	p := testProfile()
-	stderr := captureStream(&os.Stderr, func() {
-		code := runScript(`p.callers("")`, "", nil, testTimeout, withPredeclared("p", p))
-		if code == 0 {
-			t.Fatalf("expected error for empty method string")
-		}
-	})
+	stderr := runScriptExpectFail(t, `p.callers("")`, withPredeclared("p", p))
 	if !strings.Contains(stderr, "non-empty") {
 		t.Fatalf("expected 'non-empty' error, got %q", stderr)
 	}
@@ -2711,15 +2167,10 @@ func TestProfileCallersEmptyMethod(t *testing.T) {
 
 func TestProfileCallersNoMatch(t *testing.T) {
 	p := testProfile()
-	out := captureOutput(func() {
-		code := runScript(`
+	out := mustRunScript(t, `
 result = p.callers("NonExistent")
 print(result)
-`, "", nil, testTimeout, withPredeclared("p", p))
-		if code != 0 {
-			t.Fatalf("expected exit 0, got %d", code)
-		}
-	})
+`, withPredeclared("p", p))
 	if !strings.Contains(out, "no stacks matching") {
 		t.Fatalf("expected 'no stacks matching' message, got %q", out)
 	}
@@ -2727,12 +2178,7 @@ print(result)
 
 func TestProfileTreeReturnType(t *testing.T) {
 	p := testProfile()
-	out := captureOutput(func() {
-		code := runScript(`print(type(p.tree("Server")))`, "", nil, testTimeout, withPredeclared("p", p))
-		if code != 0 {
-			t.Fatalf("expected exit 0, got %d", code)
-		}
-	})
+	out := mustRunScript(t, `print(type(p.tree("Server")))`, withPredeclared("p", p))
 	if strings.TrimSpace(out) != "string" {
 		t.Fatalf("expected string type, got %q", out)
 	}
@@ -2757,17 +2203,12 @@ func TestBucketProfileTree(t *testing.T) {
 	p := newStarlarkProfile(sf, timed, "cpu", "test.jfr")
 	p.timedParsed = timed
 
-	out := captureOutput(func() {
-		code := runScript(`
+	out := mustRunScript(t, `
 buckets = p.timeline(buckets=1)
 bp = buckets[0].profile
 result = bp.tree("B")
 print(result)
-`, "", nil, testTimeout, withPredeclared("p", p))
-		if code != 0 {
-			t.Fatalf("expected exit 0, got %d", code)
-		}
-	})
+`, withPredeclared("p", p))
 	if !strings.Contains(out, "B") || !strings.Contains(out, "%]") {
 		t.Fatalf("expected tree output from bucket profile, got %q", out)
 	}
@@ -2776,20 +2217,13 @@ print(result)
 	}
 }
 
-// ---------------------------------------------------------------------------
 // tree/trace/callers on real JFR fixtures
-// ---------------------------------------------------------------------------
 
 func TestProfileTreeJFR(t *testing.T) {
-	out := captureOutput(func() {
-		code := runScript(fmt.Sprintf(`
+	out := mustRunScript(t, fmt.Sprintf(`
 p = open(%q)
 print(p.tree("Workload.lockStep", depth=2))
-`, scriptFixture("cpu.jfr")), "", nil, testTimeout)
-		if code != 0 {
-			t.Fatalf("expected exit 0, got %d", code)
-		}
-	})
+`, scriptFixture("cpu.jfr")))
 	if !strings.Contains(out, "Workload.lockStep") {
 		t.Fatalf("expected Workload.lockStep in tree, got %q", out)
 	}
@@ -2799,15 +2233,10 @@ print(p.tree("Workload.lockStep", depth=2))
 }
 
 func TestProfileTraceJFR(t *testing.T) {
-	out := captureOutput(func() {
-		code := runScript(fmt.Sprintf(`
+	out := mustRunScript(t, fmt.Sprintf(`
 p = open(%q)
 print(p.trace("Workload.lockStep"))
-`, scriptFixture("cpu.jfr")), "", nil, testTimeout)
-		if code != 0 {
-			t.Fatalf("expected exit 0, got %d", code)
-		}
-	})
+`, scriptFixture("cpu.jfr")))
 	if !strings.Contains(out, "Workload.lockStep") {
 		t.Fatalf("expected Workload.lockStep in trace, got %q", out)
 	}
@@ -2817,15 +2246,10 @@ print(p.trace("Workload.lockStep"))
 }
 
 func TestProfileCallersJFR(t *testing.T) {
-	out := captureOutput(func() {
-		code := runScript(fmt.Sprintf(`
+	out := mustRunScript(t, fmt.Sprintf(`
 p = open(%q)
 print(p.callers("Workload.computeStep"))
-`, scriptFixture("cpu.jfr")), "", nil, testTimeout)
-		if code != 0 {
-			t.Fatalf("expected exit 0, got %d", code)
-		}
-	})
+`, scriptFixture("cpu.jfr")))
 	if !strings.Contains(out, "Workload.computeStep") {
 		t.Fatalf("expected Workload.computeStep in callers, got %q", out)
 	}
@@ -2835,8 +2259,7 @@ print(p.callers("Workload.computeStep"))
 }
 
 func TestProfileTreeJFRTimeline(t *testing.T) {
-	out := captureOutput(func() {
-		code := runScript(fmt.Sprintf(`
+	out := mustRunScript(t, fmt.Sprintf(`
 p = open(%q)
 buckets = p.timeline(buckets=2)
 for b in buckets:
@@ -2845,58 +2268,37 @@ for b in buckets:
         if "Workload" in result:
             print("OK")
             break
-`, scriptFixture("cpu.jfr")), "", nil, testTimeout)
-		if code != 0 {
-			t.Fatalf("expected exit 0, got %d", code)
-		}
-	})
+`, scriptFixture("cpu.jfr")))
 	if strings.TrimSpace(out) != "OK" {
 		t.Fatalf("expected OK from bucket.profile.tree on JFR, got %q", out)
 	}
 }
 
-// ---------------------------------------------------------------------------
 // Timeline numeric resolution (Item 3)
-// ---------------------------------------------------------------------------
 
 func TestTimelineNumericResolutionInt(t *testing.T) {
 	// resolution=30 (integer keyword) should work like resolution="30s".
-	outKw := captureOutput(func() {
-		code := runScript(fmt.Sprintf(`
+	outKw := mustRunScript(t, fmt.Sprintf(`
 p = open(%q)
 buckets = p.timeline(resolution=30)
 print(len(buckets))
-`, scriptFixture("cpu.jfr")), "", nil, testTimeout)
-		if code != 0 {
-			t.Fatalf("expected exit 0, got %d", code)
-		}
-	})
-	outStr := captureOutput(func() {
-		code := runScript(fmt.Sprintf(`
+`, scriptFixture("cpu.jfr")))
+	outStr := mustRunScript(t, fmt.Sprintf(`
 p = open(%q)
 buckets = p.timeline(resolution="30s")
 print(len(buckets))
-`, scriptFixture("cpu.jfr")), "", nil, testTimeout)
-		if code != 0 {
-			t.Fatalf("expected exit 0, got %d", code)
-		}
-	})
+`, scriptFixture("cpu.jfr")))
 	if strings.TrimSpace(outKw) != strings.TrimSpace(outStr) {
 		t.Errorf("resolution=30 produced %q buckets, resolution='30s' produced %q", outKw, outStr)
 	}
 }
 
 func TestTimelineNumericResolutionFloat(t *testing.T) {
-	out := captureOutput(func() {
-		code := runScript(fmt.Sprintf(`
+	out := mustRunScript(t, fmt.Sprintf(`
 p = open(%q)
 buckets = p.timeline(resolution=0.5)
 print(len(buckets))
-`, scriptFixture("cpu.jfr")), "", nil, testTimeout)
-		if code != 0 {
-			t.Fatalf("expected exit 0, got %d", code)
-		}
-	})
+`, scriptFixture("cpu.jfr")))
 	n := strings.TrimSpace(out)
 	if n == "0" {
 		t.Fatal("expected buckets > 0 for sub-second resolution")
@@ -2935,9 +2337,7 @@ print(len(buckets))
 	}
 }
 
-// ---------------------------------------------------------------------------
 // Profile.no_idle()
-// ---------------------------------------------------------------------------
 
 func TestProfileNoIdle(t *testing.T) {
 	sf := makeStackFile([]stack{
@@ -2946,15 +2346,10 @@ func TestProfileNoIdle(t *testing.T) {
 	})
 	p := newStarlarkProfile(sf, nil, "cpu", "test")
 
-	out := captureOutput(func() {
-		code := runScript(`
+	out := mustRunScript(t, `
 filtered = p.no_idle()
 print(filtered.samples)
-`, "", nil, testTimeout, withPredeclared("p", p))
-		if code != 0 {
-			t.Fatalf("expected exit 0, got %d", code)
-		}
-	})
+`, withPredeclared("p", p))
 	if strings.TrimSpace(out) != "10" {
 		t.Fatalf("expected 10 samples after no_idle, got %q", out)
 	}
@@ -2967,15 +2362,10 @@ func TestProfileNoIdleEmpty(t *testing.T) {
 	})
 	p := newStarlarkProfile(sf, nil, "cpu", "test")
 
-	out := captureOutput(func() {
-		code := runScript(`
+	out := mustRunScript(t, `
 filtered = p.no_idle()
 print(filtered.samples)
-`, "", nil, testTimeout, withPredeclared("p", p))
-		if code != 0 {
-			t.Fatalf("expected exit 0, got %d", code)
-		}
-	})
+`, withPredeclared("p", p))
 	if strings.TrimSpace(out) != "0" {
 		t.Fatalf("expected 0 samples after no_idle, got %q", out)
 	}
@@ -2988,23 +2378,17 @@ func TestProfileNoIdlePreservesOriginal(t *testing.T) {
 	})
 	p := newStarlarkProfile(sf, nil, "cpu", "test")
 
-	out := captureOutput(func() {
-		code := runScript(`
+	out := mustRunScript(t, `
 _ = p.no_idle()
 print(p.samples)
-`, "", nil, testTimeout, withPredeclared("p", p))
-		if code != 0 {
-			t.Fatalf("expected exit 0, got %d", code)
-		}
-	})
+`, withPredeclared("p", p))
 	if strings.TrimSpace(out) != "17" {
 		t.Fatalf("expected original 17, got %q", out)
 	}
 }
 
 func TestProfileNoIdleTimeline(t *testing.T) {
-	out := captureOutput(func() {
-		code := runScript(fmt.Sprintf(`
+	out := mustRunScript(t, fmt.Sprintf(`
 p = open(%q)
 ni = p.no_idle()
 buckets = ni.timeline(buckets=3)
@@ -3013,11 +2397,7 @@ for b in buckets:
     total += b.samples
 print(total)
 print(ni.samples)
-`, scriptFixture("cpu.jfr")), "", nil, testTimeout)
-		if code != 0 {
-			t.Fatalf("expected exit 0, got %d", code)
-		}
-	})
+`, scriptFixture("cpu.jfr")))
 	lines := strings.Split(strings.TrimSpace(out), "\n")
 	if len(lines) < 2 {
 		t.Fatalf("expected 2 lines, got %d: %q", len(lines), out)
@@ -3053,8 +2433,7 @@ func TestProfileNoIdleScopedEvents(t *testing.T) {
 	p := newStarlarkProfile(sf, timed, "cpu", "test.jfr")
 	p.timedParsed = timed
 
-	out := captureOutput(func() {
-		code := runScript(`
+	out := mustRunScript(t, `
 # split at 1s: part0=[0,1s) has 2 non-idle + 1 idle, part1=[1s,+) has 2 non-idle + 2 idle
 parts = p.split([1.0])
 part1 = parts[1]
@@ -3063,11 +2442,7 @@ ni = part1.no_idle()
 print(ni.samples)
 buckets = ni.timeline(buckets=1)
 print(buckets[0].samples)
-`, "", nil, testTimeout, withPredeclared("p", p))
-		if code != 0 {
-			t.Fatalf("expected exit 0, got %d", code)
-		}
-	})
+`, withPredeclared("p", p))
 	lines := strings.Split(strings.TrimSpace(out), "\n")
 	if len(lines) < 2 {
 		t.Fatalf("expected 2 lines, got %d: %q", len(lines), out)
@@ -3082,9 +2457,7 @@ print(buckets[0].samples)
 	}
 }
 
-// ---------------------------------------------------------------------------
 // Bucket.label
-// ---------------------------------------------------------------------------
 
 func TestBucketLabel(t *testing.T) {
 	// Synthetic profile with known nanos so we can predict exact label output.
@@ -3104,16 +2477,11 @@ func TestBucketLabel(t *testing.T) {
 	p := newStarlarkProfile(sf, timed, "cpu", "test.jfr")
 	p.timedParsed = timed
 
-	out := captureOutput(func() {
-		code := runScript(`
+	out := mustRunScript(t, `
 buckets = p.timeline(buckets=3)
 for b in buckets:
     print(b.label)
-`, "", nil, testTimeout, withPredeclared("p", p))
-		if code != 0 {
-			t.Fatalf("expected exit 0, got %d", code)
-		}
-	})
+`, withPredeclared("p", p))
 	lines := strings.Split(strings.TrimSpace(out), "\n")
 	// 3 buckets over 3s → 1s each. bucketWidth=1e9 → precision=1.
 	// formatTimelineTimestamp(0, 1e9)="0.0s", (1e9, 1e9)="1.0s", etc.
@@ -3130,38 +2498,26 @@ for b in buckets:
 }
 
 func TestBucketLabelType(t *testing.T) {
-	out := captureOutput(func() {
-		code := runScript(fmt.Sprintf(`
+	out := mustRunScript(t, fmt.Sprintf(`
 p = open(%q)
 buckets = p.timeline(buckets=5)
 print(type(buckets[0].label))
-`, scriptFixture("cpu.jfr")), "", nil, testTimeout)
-		if code != 0 {
-			t.Fatalf("expected exit 0, got %d", code)
-		}
-	})
+`, scriptFixture("cpu.jfr")))
 	if strings.TrimSpace(out) != "string" {
 		t.Fatalf("expected string type, got %q", out)
 	}
 }
 
-// ---------------------------------------------------------------------------
 // Stack.thread_has()
-// ---------------------------------------------------------------------------
 
 func TestStackThreadHas(t *testing.T) {
 	p := testProfile()
-	out := captureOutput(func() {
-		code := runScript(`
+	out := mustRunScript(t, `
 s = p.stacks[0]
 print(s.thread_has("worker"))
 print(s.thread_has("worker-1"))
 print(s.thread_has("main"))
-`, "", nil, testTimeout, withPredeclared("p", p))
-		if code != 0 {
-			t.Fatalf("expected exit 0, got %d", code)
-		}
-	})
+`, withPredeclared("p", p))
 	lines := strings.Split(strings.TrimSpace(out), "\n")
 	if len(lines) != 3 {
 		t.Fatalf("expected 3 lines, got %d: %q", len(lines), out)
@@ -3184,16 +2540,11 @@ func TestStackThreadHasEmpty(t *testing.T) {
 	})
 	p := newStarlarkProfile(sf, nil, "cpu", "test")
 
-	out := captureOutput(func() {
-		code := runScript(`
+	out := mustRunScript(t, `
 s = p.stacks[0]
 print(s.thread_has("anything"))
 print(s.thread_has(""))
-`, "", nil, testTimeout, withPredeclared("p", p))
-		if code != 0 {
-			t.Fatalf("expected exit 0, got %d", code)
-		}
-	})
+`, withPredeclared("p", p))
 	lines := strings.Split(strings.TrimSpace(out), "\n")
 	if strings.TrimSpace(lines[0]) != "False" {
 		t.Fatalf("expected False for non-empty pattern on empty thread, got %q", lines[0])
@@ -3203,23 +2554,16 @@ print(s.thread_has(""))
 	}
 }
 
-// ---------------------------------------------------------------------------
 // round()
-// ---------------------------------------------------------------------------
 
 func TestRound(t *testing.T) {
-	out := captureOutput(func() {
-		code := runScript(`
+	out := mustRunScript(t, `
 print(round(3.14159, decimals=0))
 print(round(3.14159, decimals=1))
 print(round(3.14159, decimals=2))
 print(round(3.14159, decimals=3))
 print(round(2.5, decimals=0))
-`, "", nil, testTimeout)
-		if code != 0 {
-			t.Fatalf("expected exit 0, got %d", code)
-		}
-	})
+`)
 	lines := strings.Split(strings.TrimSpace(out), "\n")
 	expected := []string{"3.0", "3.1", "3.14", "3.142", "3.0"}
 	if len(lines) != len(expected) {
@@ -3233,36 +2577,21 @@ print(round(2.5, decimals=0))
 }
 
 func TestRoundDefaults(t *testing.T) {
-	out := captureOutput(func() {
-		code := runScript(`print(round(3.7))`, "", nil, testTimeout)
-		if code != 0 {
-			t.Fatalf("expected exit 0, got %d", code)
-		}
-	})
+	out := mustRunScript(t, `print(round(3.7))`)
 	if strings.TrimSpace(out) != "4.0" {
 		t.Fatalf("expected 4.0, got %q", out)
 	}
 }
 
 func TestRoundInt(t *testing.T) {
-	out := captureOutput(func() {
-		code := runScript(`print(round(3, decimals=1))`, "", nil, testTimeout)
-		if code != 0 {
-			t.Fatalf("expected exit 0, got %d", code)
-		}
-	})
+	out := mustRunScript(t, `print(round(3, decimals=1))`)
 	if strings.TrimSpace(out) != "3.0" {
 		t.Fatalf("expected 3.0, got %q", out)
 	}
 }
 
 func TestRoundNegativeDecimals(t *testing.T) {
-	out := captureOutput(func() {
-		code := runScript(`print(round(3.14, decimals=-5))`, "", nil, testTimeout)
-		if code != 0 {
-			t.Fatalf("expected exit 0, got %d", code)
-		}
-	})
+	out := mustRunScript(t, `print(round(3.14, decimals=-5))`)
 	// Negative decimals clamped to 0.
 	if strings.TrimSpace(out) != "3.0" {
 		t.Fatalf("expected 3.0, got %q", out)
@@ -3270,55 +2599,33 @@ func TestRoundNegativeDecimals(t *testing.T) {
 }
 
 func TestRoundBadType(t *testing.T) {
-	stderr := captureStream(&os.Stderr, func() {
-		code := runScript(`round("hello")`, "", nil, testTimeout)
-		if code == 0 {
-			t.Fatalf("expected error for string argument")
-		}
-	})
+	stderr := runScriptExpectFail(t, `round("hello")`)
 	if !strings.Contains(stderr, "must be a number") {
 		t.Fatalf("expected 'must be a number' error, got %q", stderr)
 	}
 }
 
-// ---------------------------------------------------------------------------
 // ljust() / rjust()
-// ---------------------------------------------------------------------------
 
 func TestLjust(t *testing.T) {
-	out := captureOutput(func() {
-		code := runScript(`print(ljust("hi", 8))`, "", nil, testTimeout)
-		if code != 0 {
-			t.Fatalf("expected exit 0, got %d", code)
-		}
-	})
+	out := mustRunScript(t, `print(ljust("hi", 8))`)
 	if strings.TrimRight(out, "\n") != "hi      " {
 		t.Fatalf("expected %q, got %q", "hi      ", strings.TrimRight(out, "\n"))
 	}
 }
 
 func TestRjust(t *testing.T) {
-	out := captureOutput(func() {
-		code := runScript(`print(rjust(42, 6))`, "", nil, testTimeout)
-		if code != 0 {
-			t.Fatalf("expected exit 0, got %d", code)
-		}
-	})
+	out := mustRunScript(t, `print(rjust(42, 6))`)
 	if strings.TrimRight(out, "\n") != "    42" {
 		t.Fatalf("expected %q, got %q", "    42", strings.TrimRight(out, "\n"))
 	}
 }
 
 func TestJustNoTruncation(t *testing.T) {
-	out := captureOutput(func() {
-		code := runScript(`
+	out := mustRunScript(t, `
 print(ljust("longvalue", 3))
 print(rjust("longvalue", 3))
-`, "", nil, testTimeout)
-		if code != 0 {
-			t.Fatalf("expected exit 0, got %d", code)
-		}
-	})
+`)
 	lines := strings.Split(strings.TrimRight(out, "\n"), "\n")
 	for i, line := range lines {
 		if line != "longvalue" {
@@ -3328,15 +2635,10 @@ print(rjust("longvalue", 3))
 }
 
 func TestJustZeroWidth(t *testing.T) {
-	out := captureOutput(func() {
-		code := runScript(`
+	out := mustRunScript(t, `
 print(rjust(99, 0))
 print(ljust(99, -1))
-`, "", nil, testTimeout)
-		if code != 0 {
-			t.Fatalf("expected exit 0, got %d", code)
-		}
-	})
+`)
 	lines := strings.Split(strings.TrimRight(out, "\n"), "\n")
 	for i, line := range lines {
 		if line != "99" {
@@ -3346,17 +2648,12 @@ print(ljust(99, -1))
 }
 
 func TestJustTypes(t *testing.T) {
-	out := captureOutput(func() {
-		code := runScript(`
+	out := mustRunScript(t, `
 print(rjust(42, 6))
 print(rjust(3.14, 8))
 print(rjust("hi", 6))
 print(rjust(True, 8))
-`, "", nil, testTimeout)
-		if code != 0 {
-			t.Fatalf("expected exit 0, got %d", code)
-		}
-	})
+`)
 	lines := strings.Split(strings.TrimRight(out, "\n"), "\n")
 	expected := []string{"    42", "    3.14", "    hi", "    True"}
 	if len(lines) != len(expected) {
@@ -3370,15 +2667,10 @@ print(rjust(True, 8))
 }
 
 func TestJustUnicode(t *testing.T) {
-	out := captureOutput(func() {
-		code := runScript(`
+	out := mustRunScript(t, `
 print(rjust("café", 8))
 print(ljust("é", 4))
-`, "", nil, testTimeout)
-		if code != 0 {
-			t.Fatalf("expected exit 0, got %d", code)
-		}
-	})
+`)
 	lines := strings.Split(strings.TrimRight(out, "\n"), "\n")
 	expected := []string{"    café", "é   "}
 	if len(lines) != len(expected) {
@@ -3392,12 +2684,7 @@ print(ljust("é", 4))
 }
 
 func TestJustBytes(t *testing.T) {
-	out := captureOutput(func() {
-		code := runScript(`print(rjust(b"hi", 6))`, "", nil, testTimeout)
-		if code != 0 {
-			t.Fatalf("expected exit 0, got %d", code)
-		}
-	})
+	out := mustRunScript(t, `print(rjust(b"hi", 6))`)
 	// Should be "    hi" (4 spaces + "hi"), not padding of b"hi" repr.
 	if strings.TrimRight(out, "\n") != "    hi" {
 		t.Fatalf("expected %q, got %q", "    hi", strings.TrimRight(out, "\n"))
@@ -3405,39 +2692,22 @@ func TestJustBytes(t *testing.T) {
 }
 
 func TestJustBadArgs(t *testing.T) {
-	stderr := captureStream(&os.Stderr, func() {
-		code := runScript(`ljust()`, "", nil, testTimeout)
-		if code == 0 {
-			t.Fatalf("expected error for missing args")
-		}
-	})
+	stderr := runScriptExpectFail(t, `ljust()`)
 	if !strings.Contains(stderr, "missing argument") {
 		t.Fatalf("expected missing argument error, got %q", stderr)
 	}
 
-	stderr = captureStream(&os.Stderr, func() {
-		code := runScript(`rjust("hi", "wide")`, "", nil, testTimeout)
-		if code == 0 {
-			t.Fatalf("expected error for string width")
-		}
-	})
+	stderr = runScriptExpectFail(t, `rjust("hi", "wide")`)
 	if !strings.Contains(stderr, "got string") {
 		t.Fatalf("expected type error for width, got %q", stderr)
 	}
 }
 
-// ---------------------------------------------------------------------------
 // Profile.summary() and String()
-// ---------------------------------------------------------------------------
 
 func TestProfileSummary(t *testing.T) {
 	p := testProfile()
-	out := captureOutput(func() {
-		code := runScript(`print(p.summary())`, "", nil, testTimeout, withPredeclared("p", p))
-		if code != 0 {
-			t.Fatalf("expected exit 0, got %d", code)
-		}
-	})
+	out := mustRunScript(t, `print(p.summary())`, withPredeclared("p", p))
 	got := strings.TrimSpace(out)
 	expected := "cpu: 18 samples, 0.0s, 3 stacks"
 	if got != expected {
@@ -3447,12 +2717,7 @@ func TestProfileSummary(t *testing.T) {
 
 func TestProfileString(t *testing.T) {
 	p := testProfile()
-	out := captureOutput(func() {
-		code := runScript(`print(str(p))`, "", nil, testTimeout, withPredeclared("p", p))
-		if code != 0 {
-			t.Fatalf("expected exit 0, got %d", code)
-		}
-	})
+	out := mustRunScript(t, `print(str(p))`, withPredeclared("p", p))
 	got := strings.TrimSpace(out)
 	expected := "cpu: 18 samples, 0.0s, 3 stacks"
 	if got != expected {
@@ -3460,9 +2725,7 @@ func TestProfileString(t *testing.T) {
 	}
 }
 
-// ---------------------------------------------------------------------------
 // Duration bugfix: bucket/split-derived profiles
-// ---------------------------------------------------------------------------
 
 func TestBucketProfileDuration(t *testing.T) {
 	sf := makeStackFile([]stack{
@@ -3484,18 +2747,13 @@ func TestBucketProfileDuration(t *testing.T) {
 	p := newStarlarkProfile(sf, timed, "cpu", "test.jfr")
 	p.timedParsed = timed
 
-	out := captureOutput(func() {
-		code := runScript(`
+	out := mustRunScript(t, `
 buckets = p.timeline(buckets=2)
 # Bucket 0: [0, 5s), Bucket 1: [5s, 10s)
 print(buckets[0].profile.duration)
 print(buckets[1].profile.duration)
 print(p.duration)
-`, "", nil, testTimeout, withPredeclared("p", p))
-		if code != 0 {
-			t.Fatalf("expected exit 0, got %d", code)
-		}
-	})
+`, withPredeclared("p", p))
 	lines := strings.Split(strings.TrimSpace(out), "\n")
 	if len(lines) != 3 {
 		t.Fatalf("expected 3 lines, got %d: %q", len(lines), out)
@@ -3532,18 +2790,13 @@ func TestSplitProfileDuration(t *testing.T) {
 	p := newStarlarkProfile(sf, timed, "cpu", "test.jfr")
 	p.timedParsed = timed
 
-	out := captureOutput(func() {
-		code := runScript(`
+	out := mustRunScript(t, `
 parts = p.split([5.0])
 # parts[0]: [0, 5s) = 5s, parts[1]: [5s, 10s) = 5s
 print(parts[0].duration)
 print(parts[1].duration)
 print(p.duration)
-`, "", nil, testTimeout, withPredeclared("p", p))
-		if code != 0 {
-			t.Fatalf("expected exit 0, got %d", code)
-		}
-	})
+`, withPredeclared("p", p))
 	lines := strings.Split(strings.TrimSpace(out), "\n")
 	if len(lines) != 3 {
 		t.Fatalf("expected 3 lines, got %d: %q", len(lines), out)
@@ -3578,18 +2831,13 @@ func TestFilterInheritsScopedDuration(t *testing.T) {
 	p := newStarlarkProfile(sf, timed, "cpu", "test.jfr")
 	p.timedParsed = timed
 
-	out := captureOutput(func() {
-		code := runScript(`
+	out := mustRunScript(t, `
 parts = p.split([5.0])
 # parts[0] duration = 5.0
 filtered = parts[0].filter(lambda s: s.has("A"))
 print(filtered.duration)
 print(parts[0].duration)
-`, "", nil, testTimeout, withPredeclared("p", p))
-		if code != 0 {
-			t.Fatalf("expected exit 0, got %d", code)
-		}
-	})
+`, withPredeclared("p", p))
 	lines := strings.Split(strings.TrimSpace(out), "\n")
 	if len(lines) != 2 {
 		t.Fatalf("expected 2 lines, got %d: %q", len(lines), out)
@@ -3622,17 +2870,12 @@ func TestGroupByInheritsScopedDuration(t *testing.T) {
 	p := newStarlarkProfile(sf, timed, "cpu", "test.jfr")
 	p.timedParsed = timed
 
-	out := captureOutput(func() {
-		code := runScript(`
+	out := mustRunScript(t, `
 parts = p.split([5.0])
 groups = parts[0].group_by(lambda s: s.thread)
 for name in sorted(groups.keys()):
     print(groups[name].duration)
-`, "", nil, testTimeout, withPredeclared("p", p))
-		if code != 0 {
-			t.Fatalf("expected exit 0, got %d", code)
-		}
-	})
+`, withPredeclared("p", p))
 	lines := strings.Split(strings.TrimSpace(out), "\n")
 	for i, line := range lines {
 		if strings.TrimSpace(line) != "5.0" {
@@ -3660,17 +2903,12 @@ func TestNoIdleInheritsScopedDuration(t *testing.T) {
 	p := newStarlarkProfile(sf, timed, "cpu", "test.jfr")
 	p.timedParsed = timed
 
-	out := captureOutput(func() {
-		code := runScript(`
+	out := mustRunScript(t, `
 parts = p.split([5.0])
 ni = parts[0].no_idle()
 print(ni.duration)
 print(parts[0].duration)
-`, "", nil, testTimeout, withPredeclared("p", p))
-		if code != 0 {
-			t.Fatalf("expected exit 0, got %d", code)
-		}
-	})
+`, withPredeclared("p", p))
 	lines := strings.Split(strings.TrimSpace(out), "\n")
 	if len(lines) != 2 {
 		t.Fatalf("expected 2 lines, got %d: %q", len(lines), out)
@@ -3702,17 +2940,12 @@ func TestMultiSplitDuration(t *testing.T) {
 	p := newStarlarkProfile(sf, timed, "cpu", "test.jfr")
 	p.timedParsed = timed
 
-	out := captureOutput(func() {
-		code := runScript(`
+	out := mustRunScript(t, `
 # Split at 3s and 9s → 3 segments: [0,3s)=3s, [3s,9s)=6s, [9s,12s)=3s
 parts = p.split([3.0, 9.0])
 for part in parts:
     print(part.duration)
-`, "", nil, testTimeout, withPredeclared("p", p))
-		if code != 0 {
-			t.Fatalf("expected exit 0, got %d", code)
-		}
-	})
+`, withPredeclared("p", p))
 	lines := strings.Split(strings.TrimSpace(out), "\n")
 	if len(lines) != 3 {
 		t.Fatalf("expected 3 lines, got %d: %q", len(lines), out)
@@ -3751,8 +2984,7 @@ func TestComposedSplit(t *testing.T) {
 	p := newStarlarkProfile(sf, timed, "cpu", "test.jfr")
 	p.timedParsed = timed
 
-	out := captureOutput(func() {
-		code := runScript(`
+	out := mustRunScript(t, `
 # First split at 4s: parts[0]=[0,4s) 2 samples, parts[1]=[4s,10s) 4 samples
 parts = p.split([4.0])
 print(parts[0].samples)
@@ -3769,11 +3001,7 @@ print(sub[0].samples)
 print(sub[1].samples)
 print(sub[0].duration)
 print(sub[1].duration)
-`, "", nil, testTimeout, withPredeclared("p", p))
-		if code != 0 {
-			t.Fatalf("expected exit 0, got %d", code)
-		}
-	})
+`, withPredeclared("p", p))
 	lines := strings.Split(strings.TrimSpace(out), "\n")
 	expected := []string{
 		"2",   // parts[0].samples
@@ -3820,8 +3048,7 @@ func TestComposedSplitTriple(t *testing.T) {
 	p := newStarlarkProfile(sf, timed, "cpu", "test.jfr")
 	p.timedParsed = timed
 
-	out := captureOutput(func() {
-		code := runScript(`
+	out := mustRunScript(t, `
 # split at 4s: parts[1] = [4s, 12s) = 8s, 5 events
 parts = p.split([4.0])
 # split parts[1] at 4s relative = 8s global: mid[1] = [8s, 12s) = 4s, 2 events
@@ -3832,11 +3059,7 @@ print(inner[0].samples)
 print(inner[1].samples)
 print(inner[0].duration)
 print(inner[1].duration)
-`, "", nil, testTimeout, withPredeclared("p", p))
-		if code != 0 {
-			t.Fatalf("expected exit 0, got %d", code)
-		}
-	})
+`, withPredeclared("p", p))
 	lines := strings.Split(strings.TrimSpace(out), "\n")
 	expected := []string{"1", "1", "2.0", "2.0"}
 	if len(lines) != len(expected) {
@@ -3870,8 +3093,7 @@ func TestBucketSplit(t *testing.T) {
 	p := newStarlarkProfile(sf, timed, "cpu", "test.jfr")
 	p.timedParsed = timed
 
-	out := captureOutput(func() {
-		code := runScript(`
+	out := mustRunScript(t, `
 # 2 buckets: [0,5s) and [5s,10s)
 buckets = p.timeline(buckets=2)
 bp = buckets[1].profile  # covers [5s, 10s), has events at 6s, 8s
@@ -3881,11 +3103,7 @@ print(sub[0].samples)  # [5s,7s): event at 6s → 1
 print(sub[1].samples)  # [7s,10s): event at 8s → 1
 print(sub[0].duration) # 2.0
 print(sub[1].duration) # 3.0
-`, "", nil, testTimeout, withPredeclared("p", p))
-		if code != 0 {
-			t.Fatalf("expected exit 0, got %d", code)
-		}
-	})
+`, withPredeclared("p", p))
 	lines := strings.Split(strings.TrimSpace(out), "\n")
 	expected := []string{"1", "1", "2.0", "3.0"}
 	if len(lines) != len(expected) {
@@ -3899,16 +3117,11 @@ print(sub[1].duration) # 3.0
 }
 
 func TestProfileDurationJFR(t *testing.T) {
-	out := captureOutput(func() {
-		code := runScript(fmt.Sprintf(`
+	out := mustRunScript(t, fmt.Sprintf(`
 p = open(%q)
 d = p.duration
 print(d > 0)
-`, scriptFixture("cpu.jfr")), "", nil, testTimeout)
-		if code != 0 {
-			t.Fatalf("expected exit 0, got %d", code)
-		}
-	})
+`, scriptFixture("cpu.jfr")))
 	if strings.TrimSpace(out) != "True" {
 		t.Fatalf("expected JFR profile to have positive duration, got %q", out)
 	}
@@ -3934,18 +3147,13 @@ func TestZeroWidthSplitDuration(t *testing.T) {
 	}
 	p := newStarlarkProfile(sf, timed, "cpu", "test.jfr")
 	p.timedParsed = timed
-	out := captureOutput(func() {
-		code := runScript(`
+	out := mustRunScript(t, `
 parts = p.split([0.0])
 print(parts[0].duration)
 print(parts[0].samples)
 print(parts[1].duration)
 print(parts[1].samples)
-`, "", nil, testTimeout, withPredeclared("p", p))
-		if code != 0 {
-			t.Fatalf("expected exit 0, got %d", code)
-		}
-	})
+`, withPredeclared("p", p))
 	lines := strings.Split(strings.TrimSpace(out), "\n")
 	if len(lines) != 4 {
 		t.Fatalf("expected 4 lines, got %d: %q", len(lines), out)
@@ -3981,12 +3189,7 @@ func TestSplitExceedsScope(t *testing.T) {
 	}
 	p := newStarlarkProfile(sf, timed, "cpu", "test.jfr")
 	p.timedParsed = timed
-	stderr := captureStream(&os.Stderr, func() {
-		code := runScript(`p.split([100.0])`, "", nil, testTimeout, withPredeclared("p", p))
-		if code == 0 {
-			t.Fatalf("expected error for out-of-range split time")
-		}
-	})
+	stderr := runScriptExpectFail(t, `p.split([100.0])`, withPredeclared("p", p))
 	if !strings.Contains(stderr, "exceeds scope duration") {
 		t.Fatalf("expected 'exceeds scope duration' error, got %q", stderr)
 	}
@@ -3994,12 +3197,7 @@ func TestSplitExceedsScope(t *testing.T) {
 
 func TestRoundLargeDecimals(t *testing.T) {
 	// Large decimals must not produce NaN.
-	out := captureOutput(func() {
-		code := runScript(`print(round(1.23, 1000))`, "", nil, testTimeout)
-		if code != 0 {
-			t.Fatalf("expected exit 0, got %d", code)
-		}
-	})
+	out := mustRunScript(t, `print(round(1.23, 1000))`)
 	if strings.Contains(out, "nan") || strings.Contains(out, "NaN") {
 		t.Fatalf("round with large decimals produced NaN: %q", out)
 	}
@@ -4027,18 +3225,13 @@ func TestSplitDurationStrings(t *testing.T) {
 	p := newStarlarkProfile(sf, timed, "cpu", "test.jfr")
 	p.timedParsed = timed
 
-	out := captureOutput(func() {
-		code := runScript(`
+	out := mustRunScript(t, `
 parts = p.split(["5s", "10s"])
 print(len(parts))
 print(parts[0].samples)
 print(parts[1].samples)
 print(parts[2].samples)
-`, "", nil, testTimeout, withPredeclared("p", p))
-		if code != 0 {
-			t.Fatalf("expected exit 0, got %d", code)
-		}
-	})
+`, withPredeclared("p", p))
 	lines := strings.Split(strings.TrimSpace(out), "\n")
 	if len(lines) != 4 {
 		t.Fatalf("expected 4 lines, got %d: %q", len(lines), out)
@@ -4076,18 +3269,13 @@ func TestSplitMixedTypes(t *testing.T) {
 	p := newStarlarkProfile(sf, timed, "cpu", "test.jfr")
 	p.timedParsed = timed
 
-	out := captureOutput(func() {
-		code := runScript(`
+	out := mustRunScript(t, `
 parts = p.split([5.0, "10s"])
 print(len(parts))
 print(parts[0].samples)
 print(parts[1].samples)
 print(parts[2].samples)
-`, "", nil, testTimeout, withPredeclared("p", p))
-		if code != 0 {
-			t.Fatalf("expected exit 0, got %d", code)
-		}
-	})
+`, withPredeclared("p", p))
 	lines := strings.Split(strings.TrimSpace(out), "\n")
 	if len(lines) != 4 {
 		t.Fatalf("expected 4 lines, got %d: %q", len(lines), out)
@@ -4123,12 +3311,7 @@ func TestSplitInvalidDuration(t *testing.T) {
 	p := newStarlarkProfile(sf, timed, "cpu", "test.jfr")
 	p.timedParsed = timed
 
-	stderr := captureStream(&os.Stderr, func() {
-		code := runScript(`p.split(["bogus"])`, "", nil, testTimeout, withPredeclared("p", p))
-		if code == 0 {
-			t.Fatalf("expected error for invalid duration string")
-		}
-	})
+	stderr := runScriptExpectFail(t, `p.split(["bogus"])`, withPredeclared("p", p))
 	if !strings.Contains(stderr, "invalid duration") {
 		t.Fatalf("expected 'invalid duration' error, got %q", stderr)
 	}
@@ -4151,12 +3334,7 @@ func TestSplitNegativeDuration(t *testing.T) {
 	p := newStarlarkProfile(sf, timed, "cpu", "test.jfr")
 	p.timedParsed = timed
 
-	stderr := captureStream(&os.Stderr, func() {
-		code := runScript(`p.split(["-1s"])`, "", nil, testTimeout, withPredeclared("p", p))
-		if code == 0 {
-			t.Fatalf("expected error for negative duration string")
-		}
-	})
+	stderr := runScriptExpectFail(t, `p.split(["-1s"])`, withPredeclared("p", p))
 	if !strings.Contains(stderr, "non-negative") {
 		t.Fatalf("expected 'non-negative' error, got %q", stderr)
 	}
@@ -4182,17 +3360,12 @@ func TestSplitZeroSpanMetadata(t *testing.T) {
 	p := newStarlarkProfile(sf, timed, "cpu", "test.jfr")
 	p.timedParsed = timed
 
-	out := captureOutput(func() {
-		code := runScript(`
+	out := mustRunScript(t, `
 parts = p.split([5.0])
 print(len(parts))
 print(parts[0].samples)
 print(parts[1].samples)
-`, "", nil, testTimeout, withPredeclared("p", p))
-		if code != 0 {
-			t.Fatalf("expected exit 0, got %d", code)
-		}
-	})
+`, withPredeclared("p", p))
 	lines := strings.Split(strings.TrimSpace(out), "\n")
 	if len(lines) != 3 {
 		t.Fatalf("expected 3 lines, got %d: %q", len(lines), out)
@@ -4221,12 +3394,7 @@ func TestSplitZeroWidthScopedRejects(t *testing.T) {
 	p.timedParsed = timed
 	p.setScope(5e9, 0)
 
-	stderr := captureStream(&os.Stderr, func() {
-		code := runScript(`p.split([1.0])`, "", nil, testTimeout, withPredeclared("p", p))
-		if code == 0 {
-			t.Fatalf("expected error for split on zero-width scoped profile")
-		}
-	})
+	stderr := runScriptExpectFail(t, `p.split([1.0])`, withPredeclared("p", p))
 	if !strings.Contains(stderr, "exceeds scope duration") {
 		t.Fatalf("expected 'exceeds scope duration' error, got %q", stderr)
 	}
@@ -4243,16 +3411,11 @@ func TestProfileStartEnd(t *testing.T) {
 	}
 	p := newStarlarkProfile(sf, timed, "cpu", "test.jfr")
 
-	out := captureOutput(func() {
-		code := runScript(`
+	out := mustRunScript(t, `
 print(p.start)
 print(p.end)
 print(p.duration)
-`, "", nil, testTimeout, withPredeclared("p", p))
-		if code != 0 {
-			t.Fatalf("expected exit 0, got %d", code)
-		}
-	})
+`, withPredeclared("p", p))
 	lines := strings.Split(strings.TrimSpace(out), "\n")
 	if len(lines) != 3 {
 		t.Fatalf("expected 3 lines, got %d: %q", len(lines), out)
@@ -4287,18 +3450,13 @@ func TestProfileStartEndScoped(t *testing.T) {
 	p := newStarlarkProfile(sf, timed, "cpu", "test.jfr")
 	p.timedParsed = timed
 
-	out := captureOutput(func() {
-		code := runScript(`
+	out := mustRunScript(t, `
 parts = p.split(["5s"])
 print(parts[0].start)
 print(parts[0].end)
 print(parts[1].start)
 print(parts[1].end)
-`, "", nil, testTimeout, withPredeclared("p", p))
-		if code != 0 {
-			t.Fatalf("expected exit 0, got %d", code)
-		}
-	})
+`, withPredeclared("p", p))
 	lines := strings.Split(strings.TrimSpace(out), "\n")
 	if len(lines) != 4 {
 		t.Fatalf("expected 4 lines, got %d: %q", len(lines), out)
@@ -4318,16 +3476,11 @@ print(parts[1].end)
 }
 
 func TestProfileStartEndCollapsed(t *testing.T) {
-	out := captureOutput(func() {
-		code := runScript(fmt.Sprintf(`
+	out := mustRunScript(t, fmt.Sprintf(`
 p = open(%q)
 print(p.start)
 print(p.end)
-`, scriptFixture("perf.collapsed")), "", nil, testTimeout)
-		if code != 0 {
-			t.Fatalf("expected exit 0, got %d", code)
-		}
-	})
+`, scriptFixture("perf.collapsed")))
 	lines := strings.Split(strings.TrimSpace(out), "\n")
 	if len(lines) != 2 {
 		t.Fatalf("expected 2 lines, got %d: %q", len(lines), out)
@@ -4358,8 +3511,7 @@ func TestBucketProfileStartEnd(t *testing.T) {
 	p := newStarlarkProfile(sf, timed, "cpu", "test.jfr")
 	p.timedParsed = timed
 
-	out := captureOutput(func() {
-		code := runScript(`
+	out := mustRunScript(t, `
 buckets = p.timeline(resolution="5s")
 b = buckets[0]
 bp = b.profile
@@ -4367,11 +3519,7 @@ print(b.start)
 print(b.end)
 print(bp.start)
 print(bp.end)
-`, "", nil, testTimeout, withPredeclared("p", p))
-		if code != 0 {
-			t.Fatalf("expected exit 0, got %d", code)
-		}
-	})
+`, withPredeclared("p", p))
 	lines := strings.Split(strings.TrimSpace(out), "\n")
 	if len(lines) != 4 {
 		t.Fatalf("expected 4 lines, got %d: %q", len(lines), out)
@@ -4386,56 +3534,35 @@ print(bp.end)
 	}
 }
 
-// ---------------------------------------------------------------------------
 // TestOpenNegativeStart — open(start="-1s") is rejected
-// ---------------------------------------------------------------------------
 
 func TestOpenNegativeStart(t *testing.T) {
-	stderr := captureStream(&os.Stderr, func() {
-		code := runScript(fmt.Sprintf(`p = open(%q, start="-1s")`, scriptFixture("cpu.jfr")), "", nil, testTimeout)
-		if code == 0 {
-			t.Fatalf("expected error for negative start")
-		}
-	})
+	stderr := runScriptExpectFail(t, fmt.Sprintf(`p = open(%q, start="-1s")`, scriptFixture("cpu.jfr")))
 	if !strings.Contains(stderr, "must not be negative") {
 		t.Fatalf("expected 'must not be negative' in stderr, got %q", stderr)
 	}
 }
 
 func TestOpenNegativeEnd(t *testing.T) {
-	stderr := captureStream(&os.Stderr, func() {
-		code := runScript(fmt.Sprintf(`p = open(%q, end="-500ms")`, scriptFixture("cpu.jfr")), "", nil, testTimeout)
-		if code == 0 {
-			t.Fatalf("expected error for negative end")
-		}
-	})
+	stderr := runScriptExpectFail(t, fmt.Sprintf(`p = open(%q, end="-500ms")`, scriptFixture("cpu.jfr")))
 	if !strings.Contains(stderr, "must not be negative") {
 		t.Fatalf("expected 'must not be negative' in stderr, got %q", stderr)
 	}
 }
 
-// ---------------------------------------------------------------------------
 // TestTimelineBucketsResolutionConflictScript — timeline(resolution=..., buckets=...) rejected
-// ---------------------------------------------------------------------------
 
 func TestTimelineBucketsResolutionConflictScript(t *testing.T) {
-	stderr := captureStream(&os.Stderr, func() {
-		code := runScript(fmt.Sprintf(`
+	stderr := runScriptExpectFail(t, fmt.Sprintf(`
 p = open(%q)
 p.timeline(resolution="1s", buckets=10)
-`, scriptFixture("cpu.jfr")), "", nil, testTimeout)
-		if code == 0 {
-			t.Fatalf("expected error for timeline(resolution + buckets)")
-		}
-	})
+`, scriptFixture("cpu.jfr")))
 	if !strings.Contains(stderr, "mutually exclusive") {
 		t.Fatalf("expected 'mutually exclusive' in stderr, got %q", stderr)
 	}
 }
 
-// ---------------------------------------------------------------------------
 // TestPctOfZeroTotalScript — Method.self_pct / total_pct / Thread.pct return 0 on empty profile
-// ---------------------------------------------------------------------------
 
 func TestPctOfZeroTotalScript(t *testing.T) {
 	out := captureOutput(func() {
@@ -4517,17 +3644,10 @@ for th in threads:
 	}
 }
 
-// ---------------------------------------------------------------------------
 // Perf event name tests — open() with hardware counter events
-// ---------------------------------------------------------------------------
 
 func TestScriptOpenBranchMisses(t *testing.T) {
-	out := captureOutput(func() {
-		code := runScript(fmt.Sprintf(`p = open(%q); print(p.event); print(p.samples)`, scriptFixture("branch-misses.jfr")), "", nil, testTimeout)
-		if code != 0 {
-			t.Fatalf("expected exit 0, got %d", code)
-		}
-	})
+	out := mustRunScript(t, fmt.Sprintf(`p = open(%q); print(p.event); print(p.samples)`, scriptFixture("branch-misses.jfr")))
 	lines := strings.Split(strings.TrimSpace(out), "\n")
 	if len(lines) < 2 {
 		t.Fatalf("expected 2 lines, got %d: %q", len(lines), out)
@@ -4542,12 +3662,7 @@ func TestScriptOpenBranchMisses(t *testing.T) {
 }
 
 func TestScriptOpenBranchMissesExplicit(t *testing.T) {
-	out := captureOutput(func() {
-		code := runScript(fmt.Sprintf(`p = open(%q, event="branch-misses"); print(p.samples)`, scriptFixture("branch-misses.jfr")), "", nil, testTimeout)
-		if code != 0 {
-			t.Fatalf("expected exit 0, got %d", code)
-		}
-	})
+	out := mustRunScript(t, fmt.Sprintf(`p = open(%q, event="branch-misses"); print(p.samples)`, scriptFixture("branch-misses.jfr")))
 	samples, err := strconv.Atoi(strings.TrimSpace(out))
 	if err != nil || samples <= 0 {
 		t.Errorf("expected >0 samples, got %q", out)
@@ -4555,12 +3670,7 @@ func TestScriptOpenBranchMissesExplicit(t *testing.T) {
 }
 
 func TestScriptOpenBranchMissesCpuFails(t *testing.T) {
-	stderr := captureStream(&os.Stderr, func() {
-		code := runScript(fmt.Sprintf(`p = open(%q, event="cpu")`, scriptFixture("branch-misses.jfr")), "", nil, testTimeout)
-		if code == 0 {
-			t.Fatalf("expected error for cpu event on branch-misses.jfr")
-		}
-	})
+	stderr := runScriptExpectFail(t, fmt.Sprintf(`p = open(%q, event="cpu")`, scriptFixture("branch-misses.jfr")))
 	if !strings.Contains(stderr, "cpu") || !strings.Contains(stderr, "not found") {
 		t.Fatalf("expected error about cpu not found, got %q", stderr)
 	}
@@ -4579,14 +3689,122 @@ func TestScriptOpenCollapsedStdinRejectsUnknownEvent(t *testing.T) {
 	os.Stdin = r
 	defer func() { os.Stdin = origStdin }()
 
-	stderr := captureStream(&os.Stderr, func() {
-		code := runScript(`p = open("-", event="bogus")`, "", nil, testTimeout)
-		if code == 0 {
-			t.Fatalf("expected error for unknown event on collapsed stdin")
-		}
-	})
+	stderr := runScriptExpectFail(t, `p = open("-", event="bogus")`)
 	r.Close()
 	if !strings.Contains(stderr, "unknown event type") {
 		t.Errorf("expected 'unknown event type' error, got: %s", stderr)
+	}
+}
+
+func TestProfileHotFQNAndCollision(t *testing.T) {
+	sf := makeStackFile([]stack{
+		{frames: []string{"com/a/Worker.run"}, lines: []uint32{0}, count: 80, thread: "t1"},
+		{frames: []string{"com/b/Worker.run"}, lines: []uint32{0}, count: 20, thread: "t1"},
+		// Same-stack collision: leaf com/leaf/Dup.call should win over caller com/caller/Dup.call.
+		{frames: []string{"com/caller/Dup.call", "com/leaf/Dup.call"}, lines: []uint32{0, 0}, count: 50, thread: "t1"},
+	})
+	p := newStarlarkProfile(sf, nil, "cpu", "test")
+
+	out := mustRunScript(t, `
+for m in p.hot():
+    print(m.name + "|" + m.fqn + "|" + str(m.self))
+print("---")
+for m in p.hot(fqn=True):
+    print(m.name + "|" + m.fqn + "|" + str(m.self))
+`, withPredeclared("p", p))
+
+	want := strings.Join([]string{
+		"Worker.run|com.a.Worker.run|100",
+		"Dup.call|com.leaf.Dup.call|50",
+		"---",
+		"com.a.Worker.run|com.a.Worker.run|80",
+		"com.leaf.Dup.call|com.leaf.Dup.call|50",
+		"com.b.Worker.run|com.b.Worker.run|20",
+		"com.caller.Dup.call|com.caller.Dup.call|0",
+	}, "\n")
+	if strings.TrimSpace(out) != want {
+		t.Fatalf("got:\n%s\nwant:\n%s", strings.TrimSpace(out), want)
+	}
+}
+
+func TestProfileEventsDeterministicOrder(t *testing.T) {
+	code := fmt.Sprintf(`print(",".join(open(%q).events))`, scriptFixture("multi.jfr"))
+	first := strings.TrimSpace(mustRunScript(t, code))
+	for i := range 10 {
+		if got := strings.TrimSpace(mustRunScript(t, code)); got != first {
+			t.Fatalf("iter %d: non-deterministic p.events: %q vs %q", i, got, first)
+		}
+	}
+}
+
+func TestScriptNonFiniteAndKwargsValidation(t *testing.T) {
+	jfr := scriptFixture("cpu.jfr")
+	cases := []struct {
+		name   string
+		code   string
+		errSub string
+	}{
+		{
+			name:   "split NaN",
+			code:   fmt.Sprintf(`open(%q).split([float("nan")])`, jfr),
+			errSub: "finite",
+		},
+		{
+			name:   "split Inf",
+			code:   fmt.Sprintf(`open(%q).split([float("inf")])`, jfr),
+			errSub: "finite",
+		},
+		{
+			name:   "timeline resolution NaN",
+			code:   fmt.Sprintf(`open(%q).timeline(resolution=float("nan"))`, jfr),
+			errSub: "finite",
+		},
+		{
+			name:   "timeline resolution Inf",
+			code:   fmt.Sprintf(`open(%q).timeline(resolution=float("inf"))`, jfr),
+			errSub: "finite",
+		},
+		{
+			name:   "timeline resolution sub-nanosecond",
+			code:   fmt.Sprintf(`open(%q).timeline(resolution=1e-12)`, jfr),
+			errSub: "positive",
+		},
+		{
+			name:   "timeline resolution overflow boundary",
+			code:   fmt.Sprintf(`open(%q).timeline(resolution=9223372036.854776)`, jfr),
+			errSub: "too large",
+		},
+		{
+			name:   "split overflow boundary",
+			code:   fmt.Sprintf(`open(%q).split([9223372036.854776])`, jfr),
+			errSub: "exceeds scope duration",
+		},
+		{
+			name:   "has_seq rejects kwargs",
+			code:   `p.stacks[0].has_seq("HashMap", foo=1)`,
+			errSub: "unexpected keyword argument",
+		},
+	}
+
+	p := testProfile()
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			stderr := runScriptExpectCode(t, tc.code, 2, withPredeclared("p", p))
+			if !strings.Contains(stderr, tc.errSub) {
+				t.Errorf("expected %q in stderr, got %q", tc.errSub, stderr)
+			}
+		})
+	}
+}
+
+func TestCLIScriptNonPositiveTimeout(t *testing.T) {
+	for _, val := range []string{"0s", "-1s"} {
+		code, _, stderr := runCLIForTest(t, []string{"script", "--timeout", val, "-c", `print(1)`}, nil)
+		if code != 2 {
+			t.Errorf("--timeout %s: expected exit 2, got %d (stderr: %q)", val, code, stderr)
+		}
+		if !strings.Contains(stderr, "positive") {
+			t.Errorf("--timeout %s: expected positive error, got %q", val, stderr)
+		}
 	}
 }

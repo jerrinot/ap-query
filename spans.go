@@ -36,7 +36,7 @@ slowest commit or request, then drill down with --span TAG on hot/tree/callers/t
 			if list && (shared.during != "" || shared.duringMin != "" || len(shared.where) > 0) {
 				return fmt.Errorf("--list cannot use --during, --during-min or --where because it lists spans without counting samples")
 			}
-			opts := shared.toOpts(args[0], "spans")
+			opts := shared.toOpts(args[0])
 			// The command shows spans and counts samples inside them itself; the sample filter
 			// must not be applied up front, it would hide the samples of the other tags.
 			filter, err := parseSpanFilter(opts.spanTag, opts.spanMin)
@@ -46,6 +46,7 @@ slowest commit or request, then drill down with --span TAG on hot/tree/callers/t
 			opts.spanTag = ""
 			opts.spanMin = ""
 			opts.collectSpans = true
+			opts.skipStackFilters = true
 			pctx, err := preprocessProfile(opts)
 			if err != nil {
 				return err
@@ -82,18 +83,6 @@ type spanTagStats struct {
 	samples  int
 	threads  map[uint64]struct{} // by tid: names can be empty or shared by restarted threads
 	poolHint map[string]int      // samples by normalized thread name, for the pools column
-}
-
-// filterEventsByThread keeps the events of threads whose name contains the substring, the same
-// match as stackFile.filterByThread.
-func filterEventsByThread(events []timedEvent, thread string) []timedEvent {
-	var out []timedEvent
-	for i := range events {
-		if strings.Contains(events[i].thread, thread) {
-			out = append(out, events[i])
-		}
-	}
-	return out
 }
 
 // samplesInSpans counts, per tag, the samples of the selected event that fall inside a span with
@@ -201,10 +190,7 @@ func cmdSpansSummary(pctx *profileContext, events []timedEvent, filter *spanFilt
 		return rows[i].tag < rows[j].tag
 	})
 
-	totalSamples := 0
-	for _, e := range events {
-		totalSamples += e.weight
-	}
+	totalSamples := sumEventWeights(events)
 	fmt.Printf("Span tags: %d (%s samples: %d in window)\n", len(rows), pctx.eventType, totalSamples)
 	fmt.Printf("%-8s %-8s %-8s %-8s %-6s %-7s %s\n", "samples", "share", "spans", "total", "max", "threads", "tag  [pools]")
 	shown := 0
@@ -213,12 +199,8 @@ func cmdSpansSummary(pctx *profileContext, events []timedEvent, filter *spanFilt
 			fmt.Printf("... %d more tags\n", len(rows)-shown)
 			break
 		}
-		share := 0.0
-		if totalSamples > 0 {
-			share = 100 * float64(st.samples) / float64(totalSamples)
-		}
 		fmt.Printf("%-8d %-8s %-8d %-8s %-6s %-7d %s  [%s]\n",
-			st.samples, fmt.Sprintf("%.1f%%", share), st.count, formatSpanDuration(st.total),
+			st.samples, fmt.Sprintf("%.1f%%", pctOf(st.samples, totalSamples)), st.count, formatSpanDuration(st.total),
 			formatSpanDuration(st.longest), len(st.threads), st.tag, formatPools(st.poolHint))
 		shown++
 	}

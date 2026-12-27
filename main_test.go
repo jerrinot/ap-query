@@ -20,24 +20,44 @@ import (
 	"time"
 )
 
-// ---------------------------------------------------------------------------
 // Test helpers
-// ---------------------------------------------------------------------------
 
 func captureStream(stream **os.File, f func()) string {
 	old := *stream
-	r, w, _ := os.Pipe()
+	r, w, err := os.Pipe()
+	if err != nil {
+		panic(err)
+	}
 	*stream = w
-	f()
-	w.Close()
+
 	var buf bytes.Buffer
-	io.Copy(&buf, r)
-	*stream = old
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		defer r.Close()
+		io.Copy(&buf, r)
+	}()
+
+	func() {
+		defer func() {
+			*stream = old
+			w.Close()
+		}()
+		f()
+	}()
+	<-done
 	return buf.String()
 }
 
 func captureOutput(f func()) string {
 	return captureStream(&os.Stdout, f)
+}
+
+func mustNoErr(t *testing.T, err error) {
+	t.Helper()
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
 }
 
 func makeStackFile(stacks []stack) *stackFile {
@@ -97,25 +117,36 @@ func TestHelperProcessMain(t *testing.T) {
 	os.Exit(0)
 }
 
-// ---------------------------------------------------------------------------
-// TestVersionOutput
-// ---------------------------------------------------------------------------
-
 func TestVersionOutput(t *testing.T) {
-	out := captureOutput(func() {
-		printVersion(os.Stdout)
+	origFetch := latestReleaseTag
+	origVer := version
+	t.Cleanup(func() {
+		latestReleaseTag = origFetch
+		version = origVer
 	})
-	if !strings.Contains(out, "ap-query version") {
-		t.Errorf("expected 'ap-query version' in output, got %q", out)
+
+	version = "0.20"
+	latestReleaseTag = func(repo string, timeout time.Duration) (string, error) {
+		return "v0.20", nil
 	}
-	if !strings.Contains(out, version) {
-		t.Errorf("expected version %q in output, got %q", version, out)
+	var buf bytes.Buffer
+	printVersion(&buf)
+	if !strings.Contains(buf.String(), "ap-query version 0.20") {
+		t.Errorf("expected version header, got %q", buf.String())
+	}
+	if strings.Contains(buf.String(), "newer version") {
+		t.Errorf("unexpected update notice when already latest: %q", buf.String())
+	}
+
+	buf.Reset()
+	latestReleaseTag = func(repo string, timeout time.Duration) (string, error) {
+		return "v0.22", nil
+	}
+	printVersion(&buf)
+	if !strings.Contains(buf.String(), "A newer version is available: v0.22") {
+		t.Errorf("expected update notice, got %q", buf.String())
 	}
 }
-
-// ---------------------------------------------------------------------------
-// TestShortName
-// ---------------------------------------------------------------------------
 
 func TestShortName(t *testing.T) {
 	tests := []struct {
@@ -146,10 +177,6 @@ func TestShortName(t *testing.T) {
 	}
 }
 
-// ---------------------------------------------------------------------------
-// TestMatchesMethod
-// ---------------------------------------------------------------------------
-
 func TestMatchesMethod(t *testing.T) {
 	tests := []struct {
 		frame   string
@@ -169,10 +196,6 @@ func TestMatchesMethod(t *testing.T) {
 		}
 	}
 }
-
-// ---------------------------------------------------------------------------
-// TestComputeHot
-// ---------------------------------------------------------------------------
 
 func TestComputeHot(t *testing.T) {
 	sf := makeStackFile([]stack{
@@ -225,7 +248,7 @@ func TestCmdHotDualOutput(t *testing.T) {
 	})
 
 	out := captureOutput(func() {
-		cmdHot(sf, 0, false, 0)
+		mustNoErr(t, cmdHot(sf, 0, false, 0))
 	})
 
 	if !strings.Contains(out, "=== RANK BY SELF TIME ===") {
@@ -279,10 +302,6 @@ func TestComputeHotEmpty(t *testing.T) {
 	}
 }
 
-// ---------------------------------------------------------------------------
-// TestComputeThreads
-// ---------------------------------------------------------------------------
-
 func TestComputeThreads(t *testing.T) {
 	sf := makeStackFile([]stack{
 		{frames: []string{"A.a"}, lines: []uint32{0}, count: 10, thread: "main"},
@@ -320,10 +339,6 @@ func TestComputeThreadsNoThreadInfo(t *testing.T) {
 	}
 }
 
-// ---------------------------------------------------------------------------
-// TestCmdCollapse
-// ---------------------------------------------------------------------------
-
 func TestCmdCollapse(t *testing.T) {
 	sf := makeStackFile([]stack{
 		{frames: []string{"A.a", "B.b", "C.c"}, lines: []uint32{0, 0, 0}, count: 10, thread: "main"},
@@ -358,10 +373,6 @@ func TestCmdCollapse(t *testing.T) {
 		t.Errorf("expected count 3, got %q", lines[1])
 	}
 }
-
-// ---------------------------------------------------------------------------
-// TestCmdDiff
-// ---------------------------------------------------------------------------
 
 func TestCmdDiff(t *testing.T) {
 	before := makeStackFile([]stack{
@@ -419,10 +430,6 @@ func TestCmdDiffNoChanges(t *testing.T) {
 	}
 }
 
-// ---------------------------------------------------------------------------
-// TestCmdLines
-// ---------------------------------------------------------------------------
-
 func TestCmdLines(t *testing.T) {
 	sf := makeStackFile([]stack{
 		{frames: []string{"A.a", "com.example.B.process"}, lines: []uint32{10, 42}, count: 5, thread: "main"},
@@ -431,7 +438,7 @@ func TestCmdLines(t *testing.T) {
 	})
 
 	out := captureOutput(func() {
-		cmdLines(sf, "B.process", 0, false)
+		mustNoErr(t, cmdLines(sf, "B.process", 0, false))
 	})
 
 	if !strings.Contains(out, "SOURCE:LINE") {
@@ -461,17 +468,13 @@ func TestCmdLinesNoMatch(t *testing.T) {
 	})
 
 	out := captureOutput(func() {
-		cmdLines(sf, "Nonexistent", 0, false)
+		mustNoErr(t, cmdLines(sf, "Nonexistent", 0, false))
 	})
 
 	if !strings.Contains(out, "no stacks matching") {
 		t.Errorf("expected 'no stacks matching', got %q", out)
 	}
 }
-
-// ---------------------------------------------------------------------------
-// TestCmdInfo
-// ---------------------------------------------------------------------------
 
 func TestCmdInfo(t *testing.T) {
 	sf := makeStackFile([]stack{
@@ -625,10 +628,6 @@ func TestCmdInfoExpandNoLineInfo(t *testing.T) {
 		t.Error("expected no lines section when no line info")
 	}
 }
-
-// ---------------------------------------------------------------------------
-// TestThreadGroupName
-// ---------------------------------------------------------------------------
 
 func TestThreadGroupName(t *testing.T) {
 	tests := []struct {
@@ -839,10 +838,6 @@ func TestThreadGroupNameNoMerge(t *testing.T) {
 	}
 }
 
-// ---------------------------------------------------------------------------
-// TestGroupThreads
-// ---------------------------------------------------------------------------
-
 func TestGroupThreads(t *testing.T) {
 	entries := []threadEntry{
 		{"net-1", 100},
@@ -866,10 +861,6 @@ func TestGroupThreads(t *testing.T) {
 		t.Errorf("group[2] = %+v, want main/10/1", groups[2])
 	}
 }
-
-// ---------------------------------------------------------------------------
-// TestGroupThreadsMultiLevel
-// ---------------------------------------------------------------------------
 
 func TestGroupThreadsMultiLevel(t *testing.T) {
 	entries := []threadEntry{
@@ -1114,10 +1105,6 @@ func TestCrossEventCombinedAssignment(t *testing.T) {
 	}
 }
 
-// ---------------------------------------------------------------------------
-// TestCmdInfoCrossEventSkippedWithZeroSamples
-// ---------------------------------------------------------------------------
-
 func TestCmdInfoCrossEventSkippedWithZeroSamples(t *testing.T) {
 	cpuSF := makeStackFile([]stack{
 		{frames: []string{"A.a"}, lines: []uint32{0}, count: 10, thread: "main"},
@@ -1185,10 +1172,6 @@ func TestCmdInfoCrossEventIdleFiltered(t *testing.T) {
 		t.Errorf("expected worker-1 at 100.0%% CPU after idle filter, got:\n%s", out)
 	}
 }
-
-// ---------------------------------------------------------------------------
-// TestCmdInfoCrossEvent
-// ---------------------------------------------------------------------------
 
 func TestCmdInfoCrossEvent(t *testing.T) {
 	cpuSF := makeStackFile([]stack{
@@ -1280,10 +1263,6 @@ func TestCmdInfoCrossEventSkippedWithOnlyOneSide(t *testing.T) {
 	}
 }
 
-// ---------------------------------------------------------------------------
-// TestComputeLines
-// ---------------------------------------------------------------------------
-
 func TestComputeLines(t *testing.T) {
 	sf := makeStackFile([]stack{
 		{frames: []string{"A.a", "com.example.B.process"}, lines: []uint32{10, 42}, count: 5, thread: "main"},
@@ -1335,9 +1314,7 @@ func TestComputeLinesNoMatch(t *testing.T) {
 	}
 }
 
-// ---------------------------------------------------------------------------
 // TestAssertBelow
-// ---------------------------------------------------------------------------
 
 func TestAssertBelowPass(t *testing.T) {
 	sf := makeStackFile([]stack{
@@ -1373,10 +1350,6 @@ func TestAssertBelowFail(t *testing.T) {
 	}
 }
 
-// ---------------------------------------------------------------------------
-// TestSelfPcts
-// ---------------------------------------------------------------------------
-
 func TestSelfPcts(t *testing.T) {
 	sf := makeStackFile([]stack{
 		{frames: []string{"com.example.A.run"}, lines: []uint32{0}, count: 30, thread: "main"},
@@ -1392,9 +1365,7 @@ func TestSelfPcts(t *testing.T) {
 	}
 }
 
-// ---------------------------------------------------------------------------
 // TestStackLines
-// ---------------------------------------------------------------------------
 
 func TestStackLinesParallel(t *testing.T) {
 	// Verify that lines slice is parallel to frames
@@ -1413,10 +1384,6 @@ func TestStackLinesParallel(t *testing.T) {
 		t.Errorf("lines[2] = %d, want 42", s.lines[2])
 	}
 }
-
-// ---------------------------------------------------------------------------
-// TestParseCollapsed*
-// ---------------------------------------------------------------------------
 
 func TestParseCollapsedBasic(t *testing.T) {
 	r := strings.NewReader("A;B;C 10\nX;Y 5\n")
@@ -1556,10 +1523,6 @@ func TestFilterByThread(t *testing.T) {
 	}
 }
 
-// ---------------------------------------------------------------------------
-// TestIsIdleLeaf
-// ---------------------------------------------------------------------------
-
 func TestIsIdleLeaf(t *testing.T) {
 	tests := []struct {
 		frame string
@@ -1615,13 +1578,7 @@ func TestFilterIdle(t *testing.T) {
 	}
 }
 
-// ---------------------------------------------------------------------------
 // TestParseFlags
-// ---------------------------------------------------------------------------
-
-// ---------------------------------------------------------------------------
-// TestArchiveName
-// ---------------------------------------------------------------------------
 
 func TestArchiveName(t *testing.T) {
 	name := archiveName()
@@ -1636,10 +1593,6 @@ func TestArchiveName(t *testing.T) {
 		t.Errorf("expected suffix .tar.gz, got %q", name)
 	}
 }
-
-// ---------------------------------------------------------------------------
-// TestParseChecksums
-// ---------------------------------------------------------------------------
 
 func TestParseChecksums(t *testing.T) {
 	input := "abc123  ap-query_linux_amd64.tar.gz\ndef456  ap-query_darwin_arm64.tar.gz\n"
@@ -1676,10 +1629,6 @@ func TestParseChecksumsBlankLines(t *testing.T) {
 	}
 }
 
-// ---------------------------------------------------------------------------
-// TestDownloadURL
-// ---------------------------------------------------------------------------
-
 func TestDownloadURL(t *testing.T) {
 	url := downloadURL("v1.2.3", "ap-query_linux_amd64.tar.gz")
 	expected := "https://github.com/jerrinot/ap-query/releases/download/v1.2.3/ap-query_linux_amd64.tar.gz"
@@ -1687,10 +1636,6 @@ func TestDownloadURL(t *testing.T) {
 		t.Errorf("downloadURL() = %q, want %q", url, expected)
 	}
 }
-
-// ---------------------------------------------------------------------------
-// TestIsGoInstall
-// ---------------------------------------------------------------------------
 
 func TestIsGoInstall(t *testing.T) {
 	home, err := os.UserHomeDir()
@@ -1738,10 +1683,6 @@ func TestIsGoInstallGOBIN(t *testing.T) {
 		t.Error("expected false for non-GOBIN path")
 	}
 }
-
-// ---------------------------------------------------------------------------
-// TestExtractBinary
-// ---------------------------------------------------------------------------
 
 func TestExtractBinary(t *testing.T) {
 	// Create an in-memory tar.gz with an "ap-query" entry
@@ -1823,10 +1764,6 @@ func TestExtractBinaryInSubdir(t *testing.T) {
 	}
 }
 
-// ---------------------------------------------------------------------------
-// TestReplaceBinary
-// ---------------------------------------------------------------------------
-
 func TestReplaceBinary(t *testing.T) {
 	dir := t.TempDir()
 	origPath := filepath.Join(dir, "ap-query")
@@ -1860,10 +1797,6 @@ func TestReplaceBinary(t *testing.T) {
 	}
 }
 
-// ---------------------------------------------------------------------------
-// TestAsprofSearchDirs
-// ---------------------------------------------------------------------------
-
 func TestAsprofSearchDirs(t *testing.T) {
 	dirs := asprofSearchDirs()
 	if len(dirs) == 0 {
@@ -1894,10 +1827,6 @@ func TestAsprofSearchDirs(t *testing.T) {
 	}
 }
 
-// ---------------------------------------------------------------------------
-// TestSkillTemplateRendering
-// ---------------------------------------------------------------------------
-
 func TestSkillTemplateRendering(t *testing.T) {
 	content := strings.ReplaceAll(skillTemplate, "{{AP_QUERY_PATH}}", "/usr/local/bin/ap-query")
 	content = strings.ReplaceAll(content, "{{ASPROF_PATH}}", "/opt/async-profiler/bin/asprof")
@@ -1927,9 +1856,7 @@ func TestSkillTemplateRendering(t *testing.T) {
 	}
 }
 
-// ---------------------------------------------------------------------------
 // TestFindAsprof
-// ---------------------------------------------------------------------------
 
 // isolateAsprofDiscovery makes findAsprof see only the given home directory: nothing on PATH
 // and no system directories. It restores the seams when the test ends.
@@ -1973,10 +1900,6 @@ func TestFindAsprof(t *testing.T) {
 	}
 }
 
-// ---------------------------------------------------------------------------
-// TestAsprofDownloadURL
-// ---------------------------------------------------------------------------
-
 func TestAsprofDownloadURL(t *testing.T) {
 	url, isTarGz := asprofDownloadURL("v4.3", "4.3")
 	if runtime.GOOS == "darwin" {
@@ -2002,10 +1925,6 @@ func TestAsprofDownloadURL(t *testing.T) {
 	}
 }
 
-// ---------------------------------------------------------------------------
-// TestAsprofSearchDirsIncludesApQuery
-// ---------------------------------------------------------------------------
-
 func TestAsprofSearchDirsIncludesApQuery(t *testing.T) {
 	dirs := asprofSearchDirs()
 	home, err := os.UserHomeDir()
@@ -2025,9 +1944,7 @@ func TestAsprofSearchDirsIncludesApQuery(t *testing.T) {
 	}
 }
 
-// ---------------------------------------------------------------------------
 // TestResolveTargets
-// ---------------------------------------------------------------------------
 
 func TestResolveTargetsExplicit(t *testing.T) {
 	// Explicit flags bypass auto-detection
@@ -2059,14 +1976,14 @@ func TestResolveTargetsAutoDetect(t *testing.T) {
 		}
 
 		// Create .claude → detects claude only
-		os.MkdirAll(filepath.Join(dir, ".claude"), 0755)
+		mustNoErr(t, os.MkdirAll(filepath.Join(dir, ".claude"), 0755))
 		targets = resolveTargets(dir, false, false, false)
 		if len(targets) != 1 || targets[0] != "claude" {
 			t.Errorf("expected [claude], got %v", targets)
 		}
 
 		// Create .codex → detects both
-		os.MkdirAll(filepath.Join(dir, ".codex"), 0755)
+		mustNoErr(t, os.MkdirAll(filepath.Join(dir, ".codex"), 0755))
 		targets = resolveTargets(dir, false, false, false)
 		if len(targets) != 2 {
 			t.Errorf("expected 2 targets, got %v", targets)
@@ -2091,14 +2008,14 @@ func TestResolveTargetsAutoDetect(t *testing.T) {
 		dir := t.TempDir()
 
 		// Create .agents → detects codex
-		os.MkdirAll(filepath.Join(dir, ".agents"), 0755)
+		mustNoErr(t, os.MkdirAll(filepath.Join(dir, ".agents"), 0755))
 		targets := resolveTargets(dir, false, false, true)
 		if len(targets) != 1 || targets[0] != "codex" {
 			t.Errorf("expected [codex], got %v", targets)
 		}
 
 		// Create .claude too → detects both
-		os.MkdirAll(filepath.Join(dir, ".claude"), 0755)
+		mustNoErr(t, os.MkdirAll(filepath.Join(dir, ".claude"), 0755))
 		targets = resolveTargets(dir, false, false, true)
 		if len(targets) != 2 {
 			t.Errorf("expected 2 targets, got %v", targets)
@@ -2109,17 +2026,13 @@ func TestResolveTargetsAutoDetect(t *testing.T) {
 	t.Run("project_codex_dir_ignored", func(t *testing.T) {
 		dir := t.TempDir()
 
-		os.MkdirAll(filepath.Join(dir, ".codex"), 0755)
+		mustNoErr(t, os.MkdirAll(filepath.Join(dir, ".codex"), 0755))
 		targets := resolveTargets(dir, false, false, true)
 		if len(targets) != 0 {
 			t.Errorf("expected empty (project ignores .codex), got %v", targets)
 		}
 	})
 }
-
-// ---------------------------------------------------------------------------
-// TestCmdFilter*
-// ---------------------------------------------------------------------------
 
 func TestCmdFilter(t *testing.T) {
 	sf := makeStackFile([]stack{
@@ -2178,10 +2091,6 @@ func TestCmdFilterNoMatch(t *testing.T) {
 		t.Errorf("expected 'no stacks matching', got %q", out)
 	}
 }
-
-// ---------------------------------------------------------------------------
-// TestCmdThreads*
-// ---------------------------------------------------------------------------
 
 func TestCmdThreads(t *testing.T) {
 	sf := makeStackFile([]stack{
@@ -2253,9 +2162,7 @@ func TestCmdThreadsEmpty(t *testing.T) {
 	}
 }
 
-// ---------------------------------------------------------------------------
 // TestCmdHot additional
-// ---------------------------------------------------------------------------
 
 func TestCmdHotAssertBelowFails(t *testing.T) {
 	sf := makeStackFile([]stack{
@@ -2297,10 +2204,6 @@ func TestCmdHotEmpty(t *testing.T) {
 	}
 }
 
-// ---------------------------------------------------------------------------
-// TestDisplayNameFQN
-// ---------------------------------------------------------------------------
-
 func TestDisplayNameFQN(t *testing.T) {
 	got := displayName("com/example/App.process", true)
 	if got != "com.example.App.process" {
@@ -2311,10 +2214,6 @@ func TestDisplayNameFQN(t *testing.T) {
 		t.Errorf("displayName(fqn=false) = %q, want App.process", got)
 	}
 }
-
-// ---------------------------------------------------------------------------
-// TestExpandPath
-// ---------------------------------------------------------------------------
 
 func TestExpandPath(t *testing.T) {
 	home, err := os.UserHomeDir()
@@ -2342,9 +2241,7 @@ func TestExpandPath(t *testing.T) {
 	}
 }
 
-// ---------------------------------------------------------------------------
 // TestExtractTarGz / TestExtractZip
-// ---------------------------------------------------------------------------
 
 func TestExtractTarGz(t *testing.T) {
 	var buf bytes.Buffer
@@ -2515,13 +2412,11 @@ func TestExtractZipTopLevelOnly(t *testing.T) {
 	}
 }
 
-// ---------------------------------------------------------------------------
-// TestWriteSkill*
-// ---------------------------------------------------------------------------
-
 func TestWriteSkillNew(t *testing.T) {
 	dir := t.TempDir()
-	writeSkill(dir, "claude", "test content", false, false)
+	if err := writeSkill(dir, "claude", "test content", false, false); err != nil {
+		t.Fatalf("writeSkill: %v", err)
+	}
 
 	path := filepath.Join(dir, ".claude", "skills", "jfr", "SKILL.md")
 	data, err := os.ReadFile(path)
@@ -2531,12 +2426,21 @@ func TestWriteSkillNew(t *testing.T) {
 	if string(data) != "test content" {
 		t.Errorf("content = %q, want 'test content'", data)
 	}
+
+	// Refuses to overwrite without --force.
+	if err := writeSkill(dir, "claude", "overwrite", false, false); err == nil {
+		t.Fatal("expected error overwriting existing SKILL.md without force")
+	}
 }
 
 func TestWriteSkillForce(t *testing.T) {
 	dir := t.TempDir()
-	writeSkill(dir, "claude", "original", false, false)
-	writeSkill(dir, "claude", "updated", true, false)
+	if err := writeSkill(dir, "claude", "original", false, false); err != nil {
+		t.Fatalf("writeSkill original: %v", err)
+	}
+	if err := writeSkill(dir, "claude", "updated", true, false); err != nil {
+		t.Fatalf("writeSkill force: %v", err)
+	}
 
 	path := filepath.Join(dir, ".claude", "skills", "jfr", "SKILL.md")
 	data, err := os.ReadFile(path)
@@ -2550,7 +2454,9 @@ func TestWriteSkillForce(t *testing.T) {
 
 func TestWriteSkillCodexGlobal(t *testing.T) {
 	dir := t.TempDir()
-	writeSkill(dir, "codex", "global codex", false, false)
+	if err := writeSkill(dir, "codex", "global codex", false, false); err != nil {
+		t.Fatalf("writeSkill: %v", err)
+	}
 
 	path := filepath.Join(dir, ".codex", "skills", "jfr", "SKILL.md")
 	data, err := os.ReadFile(path)
@@ -2564,7 +2470,9 @@ func TestWriteSkillCodexGlobal(t *testing.T) {
 
 func TestWriteSkillCodexProject(t *testing.T) {
 	dir := t.TempDir()
-	writeSkill(dir, "codex", "project codex", false, true)
+	if err := writeSkill(dir, "codex", "project codex", false, true); err != nil {
+		t.Fatalf("writeSkill: %v", err)
+	}
 
 	path := filepath.Join(dir, ".agents", "skills", "jfr", "SKILL.md")
 	data, err := os.ReadFile(path)
@@ -2581,7 +2489,9 @@ func TestWriteSkillCodexHome(t *testing.T) {
 	t.Setenv("CODEX_HOME", codexHome)
 
 	baseDir := t.TempDir() // home dir, should be ignored for codex global
-	writeSkill(baseDir, "codex", "codex home", false, false)
+	if err := writeSkill(baseDir, "codex", "codex home", false, false); err != nil {
+		t.Fatalf("writeSkill: %v", err)
+	}
 
 	path := filepath.Join(codexHome, "skills", "jfr", "SKILL.md")
 	data, err := os.ReadFile(path)
@@ -2593,9 +2503,7 @@ func TestWriteSkillCodexHome(t *testing.T) {
 	}
 }
 
-// ---------------------------------------------------------------------------
 // TestCmdTree / TestCmdCallers edge cases
-// ---------------------------------------------------------------------------
 
 func TestCmdTreeNoMatch(t *testing.T) {
 	sf := makeStackFile([]stack{
@@ -2694,15 +2602,14 @@ func TestPrintTreeMinPct(t *testing.T) {
 		cmdTree(sf, "A.a", 4, 5.0) // A.a is 1% of 100, below 5% threshold
 	})
 
-	if !strings.Contains(out, "no stacks matching") || strings.Contains(out, "B.b") {
-		// aggregatePaths will find A.a but printTree will skip it due to minPct
-		// Actually the root A.a has pct=1% < 5% so it won't print
+	// Root A.a matches (so no "no stacks matching" error), but its 1% share is
+	// below minPct=5.0%, so neither A.a nor B.b is printed.
+	if strings.TrimSpace(out) != "" {
+		t.Errorf("expected empty output when matched root is below minPct, got %q", out)
 	}
 }
 
-// ---------------------------------------------------------------------------
 // TestCmdDiff additional
-// ---------------------------------------------------------------------------
 
 func TestCmdDiffWithTop(t *testing.T) {
 	before := makeStackFile([]stack{
@@ -2761,9 +2668,7 @@ func TestCmdDiffFQN(t *testing.T) {
 	}
 }
 
-// ---------------------------------------------------------------------------
 // TestCmdLines additional
-// ---------------------------------------------------------------------------
 
 func TestCmdLinesErrorNoLineInfo(t *testing.T) {
 	sf := makeStackFile([]stack{
@@ -2786,7 +2691,7 @@ func TestCmdLinesWithTop(t *testing.T) {
 	})
 
 	out := captureOutput(func() {
-		cmdLines(sf, "A.a", 2, false)
+		mustNoErr(t, cmdLines(sf, "A.a", 2, false))
 	})
 
 	lines := strings.Split(strings.TrimSpace(out), "\n")
@@ -2813,9 +2718,7 @@ func TestComputeLinesWithFQN(t *testing.T) {
 	}
 }
 
-// ---------------------------------------------------------------------------
 // TestSplitCollapsedLine edge cases
-// ---------------------------------------------------------------------------
 
 func TestSplitCollapsedLineEdgeCases(t *testing.T) {
 	tests := []struct {
@@ -2839,9 +2742,7 @@ func TestSplitCollapsedLineEdgeCases(t *testing.T) {
 	}
 }
 
-// ---------------------------------------------------------------------------
 // TestParseAnnotatedFrame edge cases
-// ---------------------------------------------------------------------------
 
 func TestParseAnnotatedFrameEdgeCases(t *testing.T) {
 	tests := []struct {
@@ -2865,9 +2766,7 @@ func TestParseAnnotatedFrameEdgeCases(t *testing.T) {
 	}
 }
 
-// ---------------------------------------------------------------------------
 // TestFilterByThread edge cases
-// ---------------------------------------------------------------------------
 
 func TestFilterByThreadEmpty(t *testing.T) {
 	sf := makeStackFile([]stack{
@@ -2880,9 +2779,7 @@ func TestFilterByThreadEmpty(t *testing.T) {
 	}
 }
 
-// ---------------------------------------------------------------------------
 // TestParseCollapsed additional
-// ---------------------------------------------------------------------------
 
 func TestParseCollapsedOnlyThreadMarker(t *testing.T) {
 	r := strings.NewReader("[main tid=1] 10\n")
@@ -2896,14 +2793,12 @@ func TestParseCollapsedOnlyThreadMarker(t *testing.T) {
 	}
 }
 
-// ---------------------------------------------------------------------------
 // TestOpenInput / TestOpenReader
-// ---------------------------------------------------------------------------
 
 func TestOpenInputCollapsed(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "stacks.txt")
-	os.WriteFile(path, []byte("A;B;C 10\nX;Y 5\n"), 0644)
+	mustNoErr(t, os.WriteFile(path, []byte("A;B;C 10\nX;Y 5\n"), 0644))
 
 	sf, hasMetadata, err := openInput(path, "cpu")
 	if err != nil {
@@ -2928,7 +2823,7 @@ func TestOpenReaderGzip(t *testing.T) {
 	gw := gzip.NewWriter(&buf)
 	gw.Write([]byte("A;B;C 10\nX;Y 5\n"))
 	gw.Close()
-	os.WriteFile(path, buf.Bytes(), 0644)
+	mustNoErr(t, os.WriteFile(path, buf.Bytes(), 0644))
 
 	rc, err := openReader(path)
 	if err != nil {
@@ -2955,10 +2850,6 @@ func TestOpenInputNonExistent(t *testing.T) {
 	}
 }
 
-// ---------------------------------------------------------------------------
-// TestReadJFRBytes*
-// ---------------------------------------------------------------------------
-
 func TestReadJFRBytesNonExistent(t *testing.T) {
 	_, err := readJFRBytes("/nonexistent/file.jfr")
 	if err == nil {
@@ -2970,7 +2861,7 @@ func TestReadJFRBytesRegular(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "test.jfr")
 	content := []byte("fake jfr content")
-	os.WriteFile(path, content, 0644)
+	mustNoErr(t, os.WriteFile(path, content, 0644))
 
 	data, err := readJFRBytes(path)
 	if err != nil {
@@ -2989,7 +2880,7 @@ func TestReadJFRBytesGzip(t *testing.T) {
 	gw := gzip.NewWriter(&buf)
 	gw.Write([]byte("fake jfr content"))
 	gw.Close()
-	os.WriteFile(path, buf.Bytes(), 0644)
+	mustNoErr(t, os.WriteFile(path, buf.Bytes(), 0644))
 
 	data, err := readJFRBytes(path)
 	if err != nil {
@@ -2999,10 +2890,6 @@ func TestReadJFRBytesGzip(t *testing.T) {
 		t.Errorf("content = %q, want 'fake jfr content'", data)
 	}
 }
-
-// ---------------------------------------------------------------------------
-// TestComputeHotFQN
-// ---------------------------------------------------------------------------
 
 func TestComputeHotFQN(t *testing.T) {
 	sf := makeStackFile([]stack{
@@ -3018,10 +2905,6 @@ func TestComputeHotFQN(t *testing.T) {
 	}
 }
 
-// ---------------------------------------------------------------------------
-// TestCmdHotWithTop
-// ---------------------------------------------------------------------------
-
 func TestCmdHotWithTop(t *testing.T) {
 	sf := makeStackFile([]stack{
 		{frames: []string{"A.a"}, lines: []uint32{0}, count: 10, thread: "main"},
@@ -3031,7 +2914,7 @@ func TestCmdHotWithTop(t *testing.T) {
 	})
 
 	out := captureOutput(func() {
-		cmdHot(sf, 2, false, 0)
+		mustNoErr(t, cmdHot(sf, 2, false, 0))
 	})
 
 	// Self-time section should have at most 2 entries
@@ -3049,10 +2932,6 @@ func TestCmdHotWithTop(t *testing.T) {
 		t.Errorf("expected 2 data lines in self-time with top=2, got %d", dataLines)
 	}
 }
-
-// ---------------------------------------------------------------------------
-// TestCmdInfoNoThreads
-// ---------------------------------------------------------------------------
 
 func TestCmdInfoNoThreads(t *testing.T) {
 	sf := makeStackFile([]stack{
@@ -3072,10 +2951,6 @@ func TestCmdInfoNoThreads(t *testing.T) {
 	}
 }
 
-// ---------------------------------------------------------------------------
-// TestSelfPctsFQN
-// ---------------------------------------------------------------------------
-
 func TestSelfPctsFQN(t *testing.T) {
 	sf := makeStackFile([]stack{
 		{frames: []string{"com/example/A.run"}, lines: []uint32{0}, count: 10, thread: "main"},
@@ -3087,13 +2962,9 @@ func TestSelfPctsFQN(t *testing.T) {
 	}
 }
 
-// ---------------------------------------------------------------------------
 // TestIsGoInstallGOROOT
-// ---------------------------------------------------------------------------
 
-// ---------------------------------------------------------------------------
 // TestCmdDiff filtering
-// ---------------------------------------------------------------------------
 
 func TestCmdDiffFiltersSmallNewGone(t *testing.T) {
 	// NEW method with tiny percentage (below minDelta) should be filtered
@@ -3125,9 +2996,7 @@ func TestIsGoInstallGOROOT(t *testing.T) {
 	}
 }
 
-// ---------------------------------------------------------------------------
 // TestComputeLines dedup (same method+line appears twice in one stack)
-// ---------------------------------------------------------------------------
 
 func TestComputeLinesDedupWithinStack(t *testing.T) {
 	// Same method appears twice in a recursive call at the same line
@@ -3148,9 +3017,7 @@ func TestComputeLinesDedupWithinStack(t *testing.T) {
 	}
 }
 
-// ---------------------------------------------------------------------------
 // TestParseChecksums malformed lines
-// ---------------------------------------------------------------------------
 
 func TestParseChecksumsMalformedLines(t *testing.T) {
 	input := "abc123  file1.tar.gz\nthis is three fields\ndef456  file2.tar.gz\n"
@@ -3164,10 +3031,6 @@ func TestParseChecksumsMalformedLines(t *testing.T) {
 	}
 }
 
-// ---------------------------------------------------------------------------
-// TestReplaceBinaryNonExistent
-// ---------------------------------------------------------------------------
-
 func TestReplaceBinaryNonExistent(t *testing.T) {
 	err := replaceBinary("/nonexistent/path/ap-query", []byte("new"))
 	if err == nil {
@@ -3175,9 +3038,7 @@ func TestReplaceBinaryNonExistent(t *testing.T) {
 	}
 }
 
-// ---------------------------------------------------------------------------
 // TestCmdDiff top truncation for all categories
-// ---------------------------------------------------------------------------
 
 func TestCmdDiffTopAllCategories(t *testing.T) {
 	// Create scenario with regressions, improvements, new, and gone
@@ -3212,10 +3073,6 @@ func TestCmdDiffTopAllCategories(t *testing.T) {
 	}
 }
 
-// ---------------------------------------------------------------------------
-// TestPrintTreeSelfBelowMinPct
-// ---------------------------------------------------------------------------
-
 func TestPrintTreeSelfBelowMinPct(t *testing.T) {
 	sf := makeStackFile([]stack{
 		{frames: []string{"A.a", "B.b"}, lines: []uint32{0, 0}, count: 1, thread: "main"},
@@ -3235,14 +3092,10 @@ func TestPrintTreeSelfBelowMinPct(t *testing.T) {
 	}
 }
 
-// ---------------------------------------------------------------------------
-// TestOpenReaderPlainFile
-// ---------------------------------------------------------------------------
-
 func TestOpenReaderPlainFile(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "stacks.txt")
-	os.WriteFile(path, []byte("A;B 10\n"), 0644)
+	mustNoErr(t, os.WriteFile(path, []byte("A;B 10\n"), 0644))
 
 	rc, err := openReader(path)
 	if err != nil {
@@ -3269,7 +3122,7 @@ func TestOpenReaderNonExistent(t *testing.T) {
 func TestOpenReaderBadGzip(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "bad.gz")
-	os.WriteFile(path, []byte("not gzip data"), 0644)
+	mustNoErr(t, os.WriteFile(path, []byte("not gzip data"), 0644))
 
 	_, err := openReader(path)
 	if err == nil {
@@ -3277,9 +3130,7 @@ func TestOpenReaderBadGzip(t *testing.T) {
 	}
 }
 
-// ---------------------------------------------------------------------------
 // JFR integration tests — real async-profiler JFR fixtures
-// ---------------------------------------------------------------------------
 
 func jfrFixture(name string) string {
 	return filepath.Join("testdata", name)
@@ -3462,7 +3313,7 @@ func TestJFRHotCommand(t *testing.T) {
 	}
 
 	out := captureOutput(func() {
-		cmdHot(sf, 10, false, 0)
+		mustNoErr(t, cmdHot(sf, 10, false, 0))
 	})
 	if !strings.Contains(out, "SELF") {
 		t.Errorf("expected 'SELF' in hot output, got:\n%s", out)
@@ -3569,9 +3420,7 @@ func TestJFREventsCommand(t *testing.T) {
 	}
 }
 
-// ---------------------------------------------------------------------------
 // TestCmdTreeNoMethod - tree command without -m parameter
-// ---------------------------------------------------------------------------
 
 func TestCmdTreeNoMethod(t *testing.T) {
 	sf := makeStackFile([]stack{
@@ -3700,9 +3549,7 @@ func TestCmdTreeNoMethodMaxDepth(t *testing.T) {
 	}
 }
 
-// ---------------------------------------------------------------------------
 // TestJFRTreeNoMethod - JFR integration test
-// ---------------------------------------------------------------------------
 
 func TestJFRTreeNoMethod(t *testing.T) {
 	sf, _, err := openInput(jfrFixture("cpu.jfr"), "cpu")
@@ -3749,9 +3596,7 @@ func TestJFRTreeNoMethodWithThreadFilter(t *testing.T) {
 	}
 }
 
-// ---------------------------------------------------------------------------
 // Trace command tests
-// ---------------------------------------------------------------------------
 
 func TestCmdTraceBasicHotPath(t *testing.T) {
 	// Linear chain: A→B→C, no branching.
@@ -4310,9 +4155,7 @@ func TestCmdTraceLeafSummaryNoSelfTime(t *testing.T) {
 	}
 }
 
-// ---------------------------------------------------------------------------
 // JFR integration tests for trace
-// ---------------------------------------------------------------------------
 
 func TestJFRTraceCommand(t *testing.T) {
 	sf, _, err := openInput(jfrFixture("cpu.jfr"), "cpu")
@@ -4417,9 +4260,7 @@ func TestJFRTraceMultiEventFile(t *testing.T) {
 	}
 }
 
-// ---------------------------------------------------------------------------
 // TestCollapseRoundTrip
-// ---------------------------------------------------------------------------
 
 // aggregateStacks normalises a stackFile into map["thread||frame1;frame2;..."] → totalCount,
 // collapsing entries that differ only by line numbers.
@@ -4499,9 +4340,7 @@ func TestCollapseRoundTrip(t *testing.T) {
 	}
 }
 
-// ---------------------------------------------------------------------------
 // TestParsePerfCollapsed — real collapsed stacks from Linux perf
-// ---------------------------------------------------------------------------
 
 func TestParsePerfCollapsed(t *testing.T) {
 	f, err := os.Open(filepath.Join("testdata", "perf.collapsed"))
@@ -4569,7 +4408,7 @@ func TestParsePerfCollapsed(t *testing.T) {
 
 	// Commands must work on perf data. Smoke-test hot and tree.
 	hotOut := captureOutput(func() {
-		cmdHot(sf, 5, false, 0)
+		mustNoErr(t, cmdHot(sf, 5, false, 0))
 	})
 	if !strings.Contains(hotOut, "SELF%") {
 		t.Errorf("hot output missing header, got:\n%s", hotOut)
@@ -4586,9 +4425,7 @@ func TestParsePerfCollapsed(t *testing.T) {
 	}
 }
 
-// ---------------------------------------------------------------------------
 // hideFrames unit tests
-// ---------------------------------------------------------------------------
 
 func TestHideFramesBasic(t *testing.T) {
 	sf := makeStackFile([]stack{
@@ -4750,9 +4587,7 @@ func TestHideFramesPartialStacks(t *testing.T) {
 	}
 }
 
-// ---------------------------------------------------------------------------
 // hideFrames integration tests via cmdTree
-// ---------------------------------------------------------------------------
 
 func TestCmdTreeHide(t *testing.T) {
 	sf := makeStackFile([]stack{
@@ -4882,9 +4717,7 @@ func TestMatchesHide(t *testing.T) {
 	}
 }
 
-// ---------------------------------------------------------------------------
 // hideFrames integration tests via cmdTrace and cmdCallers
-// ---------------------------------------------------------------------------
 
 func TestCmdTraceHide(t *testing.T) {
 	sf := makeStackFile([]stack{
@@ -4940,9 +4773,7 @@ func TestCmdTraceHideRemovesTarget(t *testing.T) {
 	}
 }
 
-// ---------------------------------------------------------------------------
 // TestNoMatch* — suggestions, dollar hints, and edge cases
-// ---------------------------------------------------------------------------
 
 func TestNoMatchSuggestions(t *testing.T) {
 	sf := makeStackFile([]stack{
@@ -5224,7 +5055,7 @@ func TestTimelineNoMatchMethod(t *testing.T) {
 	}
 
 	out := captureOutput(func() {
-		cmdTimeline(parsed, "cpu", 5, "", "Nonexistent", true, false, nil, "", -1, -1, 0, false)
+		mustNoErr(t, cmdTimeline(parsed, timelineOpts{eventType: "cpu", buckets: 5, method: "Nonexistent", topMethod: true}))
 	})
 
 	if !strings.Contains(out, "no stacks matching") {
@@ -5253,7 +5084,7 @@ func TestTimelineNoMatchAfterThreadFilter(t *testing.T) {
 
 	out := captureOutput(func() {
 		// Filter to "http" thread, search for "Worker" — should not suggest Worker.
-		cmdTimeline(parsed, "cpu", 5, "", "Worker", true, false, nil, "http", -1, -1, 0, false)
+		mustNoErr(t, cmdTimeline(parsed, timelineOpts{eventType: "cpu", buckets: 5, method: "Worker", topMethod: true, thread: "http"}))
 	})
 
 	if !strings.Contains(out, "no stacks matching") {
@@ -5268,7 +5099,7 @@ func TestTimelineNoMatchAfterThreadFilter(t *testing.T) {
 	// Positive case: typo on a method that IS in the filtered view should suggest it.
 	out2 := captureOutput(func() {
 		// Filter to "http" thread, search for "Htpp" (typo) — should suggest Http methods.
-		cmdTimeline(parsed, "cpu", 5, "", "Htpp", true, false, nil, "http", -1, -1, 0, false)
+		mustNoErr(t, cmdTimeline(parsed, timelineOpts{eventType: "cpu", buckets: 5, method: "Htpp", topMethod: true, thread: "http"}))
 	})
 	if !strings.Contains(out2, "similar:") {
 		t.Errorf("expected suggestions from filtered events for typo 'Htpp', got:\n%s", out2)
@@ -5305,10 +5136,6 @@ func TestCmdFilterEmpty(t *testing.T) {
 		t.Errorf("expected 'no samples' message, got %q", out)
 	}
 }
-
-// ---------------------------------------------------------------------------
-// TestExtractAsprofFromSkill
-// ---------------------------------------------------------------------------
 
 func TestExtractAsprofFromSkill(t *testing.T) {
 	tests := []struct {
@@ -5368,10 +5195,6 @@ name: jfr
 		})
 	}
 }
-
-// ---------------------------------------------------------------------------
-// TestUpdateInstalledSkillsNoSkills
-// ---------------------------------------------------------------------------
 
 func TestUpdateInstalledSkillsNoSkills(t *testing.T) {
 	// Use a temp dir as HOME so no real skills are found
@@ -5438,9 +5261,7 @@ func TestUpdateInstalledSkillsStaleAsprofFallsBack(t *testing.T) {
 	}
 }
 
-// ---------------------------------------------------------------------------
 // Timeline & time-range filtering tests
-// ---------------------------------------------------------------------------
 
 func TestTicksToNanos(t *testing.T) {
 	tests := []struct {
@@ -5566,8 +5387,6 @@ func TestScanChunkHeadersCorrupt(t *testing.T) {
 func TestWallSampleWeight(t *testing.T) {
 	parsed, err := parseJFRData(jfrFixture("wall.jfr"), singleEventType("wall"), parseOpts{
 		collectTimestamps: true,
-		fromNanos:         -1,
-		toNanos:           -1,
 	})
 	if err != nil {
 		t.Fatalf("parseJFRData: %v", err)
@@ -5623,8 +5442,6 @@ func TestFromToFiltering(t *testing.T) {
 	// Parse cpu.jfr with full range.
 	parsedFull, err := parseJFRData(jfrFixture("cpu.jfr"), singleEventType("cpu"), parseOpts{
 		collectTimestamps: true,
-		fromNanos:         -1,
-		toNanos:           -1,
 	})
 	if err != nil {
 		t.Fatalf("parseJFRData full: %v", err)
@@ -5634,8 +5451,7 @@ func TestFromToFiltering(t *testing.T) {
 	// Parse with a narrow time range (first 1 second).
 	parsedFiltered, err := parseJFRData(jfrFixture("cpu.jfr"), singleEventType("cpu"), parseOpts{
 		collectTimestamps: true,
-		fromNanos:         0,
-		toNanos:           1_000_000_000,
+		window:            &durationWindow{fromNanos: 0, toNanos: 1_000_000_000},
 	})
 	if err != nil {
 		t.Fatalf("parseJFRData filtered: %v", err)
@@ -5661,14 +5477,12 @@ func TestFromToFiltering(t *testing.T) {
 func TestCmdTimeline(t *testing.T) {
 	parsed, err := parseJFRData(jfrFixture("cpu.jfr"), allEventTypes(), parseOpts{
 		collectTimestamps: true,
-		fromNanos:         -1,
-		toNanos:           -1,
 	})
 	if err != nil {
 		t.Fatalf("parseJFRData: %v", err)
 	}
 	out := captureOutput(func() {
-		cmdTimeline(parsed, "cpu", 5, "", "", false, false, nil, "", -1, -1, 0, false)
+		mustNoErr(t, cmdTimeline(parsed, timelineOpts{eventType: "cpu", buckets: 5}))
 	})
 	if !strings.Contains(out, "Duration:") {
 		t.Error("expected Duration in header")
@@ -5699,14 +5513,12 @@ func TestCmdTimeline(t *testing.T) {
 func TestCmdTimelineMethod(t *testing.T) {
 	parsed, err := parseJFRData(jfrFixture("cpu.jfr"), allEventTypes(), parseOpts{
 		collectTimestamps: true,
-		fromNanos:         -1,
-		toNanos:           -1,
 	})
 	if err != nil {
 		t.Fatalf("parseJFRData: %v", err)
 	}
 	out := captureOutput(func() {
-		cmdTimeline(parsed, "cpu", 5, "", "Workload", false, false, nil, "", -1, -1, 0, false)
+		mustNoErr(t, cmdTimeline(parsed, timelineOpts{eventType: "cpu", buckets: 5, method: "Workload"}))
 	})
 	if !strings.Contains(out, "Matched:") {
 		t.Errorf("expected 'Matched:' in header with --method, got %q", out)
@@ -5716,14 +5528,12 @@ func TestCmdTimelineMethod(t *testing.T) {
 func TestCmdTimelineTopMethod(t *testing.T) {
 	parsed, err := parseJFRData(jfrFixture("cpu.jfr"), allEventTypes(), parseOpts{
 		collectTimestamps: true,
-		fromNanos:         -1,
-		toNanos:           -1,
 	})
 	if err != nil {
 		t.Fatalf("parseJFRData: %v", err)
 	}
 	out := captureOutput(func() {
-		cmdTimeline(parsed, "cpu", 5, "", "", true, false, nil, "", -1, -1, 0, false)
+		mustNoErr(t, cmdTimeline(parsed, timelineOpts{eventType: "cpu", buckets: 5, topMethod: true}))
 	})
 	if !strings.Contains(out, "Hot Method (self)") {
 		t.Error("expected 'Hot Method (self)' column header")
@@ -5752,7 +5562,7 @@ func TestCmdTimelineTopMethodAggregatesLeafSelfCounts(t *testing.T) {
 		spanNanos: 1_000_000_000,
 	}
 	out := captureOutput(func() {
-		cmdTimeline(parsed, "cpu", 1, "", "", true, false, nil, "", -1, -1, 0, false)
+		mustNoErr(t, cmdTimeline(parsed, timelineOpts{eventType: "cpu", buckets: 1, topMethod: true}))
 	})
 
 	// X=6, Y=8, total=14 => Y is top at 57%.
@@ -5778,8 +5588,13 @@ func TestCmdTimelineHide(t *testing.T) {
 	}
 	hide := regexp.MustCompile("^X$")
 	out := captureOutput(func() {
-		cmdTimeline(parsed, "cpu", 1, "", "", true, false, hide, "", -1, -1, 0, false)
+		mustNoErr(t, cmdTimeline(parsed, timelineOpts{eventType: "cpu", buckets: 1, topMethod: true, hide: hide}))
 	})
+
+	// Hide must not mutate parsed.timedEvents in place.
+	if len(parsed.timedEvents["cpu"][0].frames) != 3 {
+		t.Errorf("expected parsed.timedEvents to remain unmutated (3 frames), got %v", parsed.timedEvents["cpu"][0].frames)
+	}
 
 	// X must not appear as hot method.
 	if strings.Contains(out, "X (") {
@@ -5800,7 +5615,7 @@ func TestCmdTimelineZeroSpan(t *testing.T) {
 		spanNanos: 0,
 	}
 	out := captureOutput(func() {
-		cmdTimeline(parsed, "cpu", 0, "", "", false, false, nil, "", -1, -1, 0, false)
+		mustNoErr(t, cmdTimeline(parsed, timelineOpts{eventType: "cpu"}))
 	})
 	if !strings.Contains(out, "Buckets: 1") {
 		t.Errorf("expected 1 bucket for zero-span, got %q", out)
@@ -5826,14 +5641,12 @@ func TestCmdTimelineCollapsed(t *testing.T) {
 func TestCmdTimelineResolution(t *testing.T) {
 	parsed, err := parseJFRData(jfrFixture("cpu.jfr"), allEventTypes(), parseOpts{
 		collectTimestamps: true,
-		fromNanos:         -1,
-		toNanos:           -1,
 	})
 	if err != nil {
 		t.Fatalf("parseJFRData: %v", err)
 	}
 	out := captureOutput(func() {
-		cmdTimeline(parsed, "cpu", 0, "1s", "", false, false, nil, "", -1, -1, 0, false)
+		mustNoErr(t, cmdTimeline(parsed, timelineOpts{eventType: "cpu", resolution: "1s"}))
 	})
 	if !strings.Contains(out, "1.0s each") {
 		t.Errorf("expected '1.0s each' in header, got %q", out)
@@ -5843,15 +5656,17 @@ func TestCmdTimelineResolution(t *testing.T) {
 func TestCmdTimelineFromTo(t *testing.T) {
 	parsed, err := parseJFRData(jfrFixture("cpu.jfr"), allEventTypes(), parseOpts{
 		collectTimestamps: true,
-		fromNanos:         1_000_000_000,
-		toNanos:           3_000_000_000,
+		window:            &durationWindow{fromNanos: 1_000_000_000, toNanos: 3_000_000_000},
 	})
 	if err != nil {
 		t.Fatalf("parseJFRData: %v", err)
 	}
 	out := captureOutput(func() {
-		cmdTimeline(parsed, "cpu", 5, "", "", false, false, nil, "",
-			1_000_000_000, 3_000_000_000, 0, false)
+		mustNoErr(t, cmdTimeline(parsed, timelineOpts{
+			eventType: "cpu",
+			buckets:   5,
+			window:    &durationWindow{fromNanos: 1_000_000_000, toNanos: 3_000_000_000},
+		}))
 	})
 	// Duration header should show the window span (2s), not full recording.
 	if !strings.Contains(out, "Duration: 2.0s") {
@@ -5869,15 +5684,17 @@ func TestCmdTimelineFromTo(t *testing.T) {
 func TestCmdTimelineFromOnly(t *testing.T) {
 	parsed, err := parseJFRData(jfrFixture("cpu.jfr"), allEventTypes(), parseOpts{
 		collectTimestamps: true,
-		fromNanos:         1_000_000_000,
-		toNanos:           -1,
+		window:            &durationWindow{fromNanos: 1_000_000_000, toNanos: -1},
 	})
 	if err != nil {
 		t.Fatalf("parseJFRData: %v", err)
 	}
 	out := captureOutput(func() {
-		cmdTimeline(parsed, "cpu", 5, "", "", false, false, nil, "",
-			1_000_000_000, -1, 0, false)
+		mustNoErr(t, cmdTimeline(parsed, timelineOpts{
+			eventType: "cpu",
+			buckets:   5,
+			window:    &durationWindow{fromNanos: 1_000_000_000, toNanos: -1},
+		}))
 	})
 	// Bucket origin should start at 1s.
 	if !strings.Contains(out, "1.0s-") {
@@ -5893,8 +5710,6 @@ func TestFromBeyondSpanWarning(t *testing.T) {
 	path := jfrFixture("cpu.jfr")
 	parsed, err := parseJFRData(path, allEventTypes(), parseOpts{
 		collectTimestamps: true,
-		fromNanos:         -1,
-		toNanos:           -1,
 	})
 	if err != nil {
 		t.Fatalf("parseJFRData: %v", err)
@@ -5916,8 +5731,6 @@ func TestToClamping(t *testing.T) {
 	path := jfrFixture("cpu.jfr")
 	parsed, err := parseJFRData(path, allEventTypes(), parseOpts{
 		collectTimestamps: true,
-		fromNanos:         -1,
-		toNanos:           -1,
 	})
 	if err != nil {
 		t.Fatalf("parseJFRData: %v", err)
@@ -6104,8 +5917,6 @@ func TestTimelineBucketCountBound(t *testing.T) {
 
 	parsed, err := parseJFRData(path, singleEventType("cpu"), parseOpts{
 		collectTimestamps: true,
-		fromNanos:         -1,
-		toNanos:           -1,
 	})
 	if err != nil {
 		t.Fatalf("parseJFRData: %v", err)
@@ -6174,8 +5985,6 @@ func TestTimedCollectionGatedByEventType(t *testing.T) {
 	// When requesting only cpu, the other types must not appear in timedByEvent.
 	parsed, err := parseJFRData(jfrFixture("multi.jfr"), singleEventType("cpu"), parseOpts{
 		collectTimestamps: true,
-		fromNanos:         -1,
-		toNanos:           -1,
 	})
 	if err != nil {
 		t.Fatalf("parseJFRData: %v", err)
@@ -6199,8 +6008,10 @@ func TestTimelineFromBeyondSpanClampsToZero(t *testing.T) {
 		spanNanos: 5_000_000_000,
 	}
 	out := captureOutput(func() {
-		cmdTimeline(parsed, "cpu", 0, "", "", false, false, nil, "",
-			100_000_000_000, -1, 0, false)
+		mustNoErr(t, cmdTimeline(parsed, timelineOpts{
+			eventType: "cpu",
+			window:    &durationWindow{fromNanos: 100_000_000_000, toNanos: -1},
+		}))
 	})
 	// Should produce a single bucket (zero span), not negative span confusion.
 	if !strings.Contains(out, "Buckets: 1") {
@@ -6228,8 +6039,10 @@ func TestTimelineFromToBothBeyondSpan(t *testing.T) {
 		toNanos = parsed.spanNanos
 	}
 	out := captureOutput(func() {
-		cmdTimeline(parsed, "cpu", 0, "", "", false, false, nil, "",
-			fromNanos, toNanos, 0, false)
+		mustNoErr(t, cmdTimeline(parsed, timelineOpts{
+			eventType: "cpu",
+			window:    &durationWindow{fromNanos: fromNanos, toNanos: toNanos},
+		}))
 	})
 	if !strings.Contains(out, "Buckets: 1") {
 		t.Errorf("expected 1 bucket for both-beyond-span, got %q", out)
@@ -6253,8 +6066,11 @@ func TestCmdTimelineSubSecondResolutionLabels(t *testing.T) {
 	}
 
 	out := captureOutput(func() {
-		cmdTimeline(parsed, "cpu", 0, "1ms", "", false, false, nil, "",
-			284_000_000_000, 284_003_000_000, 0, false)
+		mustNoErr(t, cmdTimeline(parsed, timelineOpts{
+			eventType:  "cpu",
+			resolution: "1ms",
+			window:     &durationWindow{fromNanos: 284_000_000_000, toNanos: 284_003_000_000},
+		}))
 	})
 
 	if !strings.Contains(out, "Buckets: 3 (1ms each)") {
@@ -6344,8 +6160,6 @@ func TestEventSelectionAfterFilter(t *testing.T) {
 	// Parse multi.jfr with a time range that may exclude some event types.
 	parsed, err := parseJFRData(jfrFixture("multi.jfr"), allEventTypes(), parseOpts{
 		collectTimestamps: true,
-		fromNanos:         -1,
-		toNanos:           -1,
 	})
 	if err != nil {
 		t.Fatalf("parseJFRData: %v", err)
@@ -6368,16 +6182,14 @@ func TestEventSelectionAfterFilter(t *testing.T) {
 	}
 }
 
-// ---------------------------------------------------------------------------
 // TestWarnLargeCountPerCall — warnLargeCount is per-call, not global
-// ---------------------------------------------------------------------------
 
 func TestWarnLargeCountPerCall(t *testing.T) {
 	path := jfrFixture("cpu.jfr")
 
 	// Without warnLargeCount, no warning even on repeated calls.
 	stderr := captureStream(&os.Stderr, func() {
-		parseJFRData(path, allEventTypes(), parseOpts{collectTimestamps: true, fromNanos: -1, toNanos: -1})
+		parseJFRData(path, allEventTypes(), parseOpts{collectTimestamps: true})
 	})
 	if strings.Contains(stderr, "events collected") {
 		t.Error("warning should not appear when warnLargeCount is false")
@@ -6385,15 +6197,13 @@ func TestWarnLargeCountPerCall(t *testing.T) {
 
 	// With warnLargeCount (fixture is small so warning won't fire based on count).
 	stderr = captureStream(&os.Stderr, func() {
-		parseJFRData(path, allEventTypes(), parseOpts{collectTimestamps: true, fromNanos: -1, toNanos: -1, warnLargeCount: true})
+		parseJFRData(path, allEventTypes(), parseOpts{collectTimestamps: true, warnLargeCount: true})
 	})
 	// Small fixture: no warning expected either way.
 	_ = stderr
 }
 
-// ---------------------------------------------------------------------------
 // TestCmdEventsColumnLabelAndTotal — events SAMPLES header and total row (Item 5)
-// ---------------------------------------------------------------------------
 
 func TestCmdEventsColumnLabelAndTotal(t *testing.T) {
 	out := captureOutput(func() {
@@ -6437,9 +6247,7 @@ func TestCmdEventsColumnLabelAndTotal(t *testing.T) {
 	}
 }
 
-// ---------------------------------------------------------------------------
 // TestCmdThreadsGroup — threads --group flag (Item 6)
-// ---------------------------------------------------------------------------
 
 func TestCmdThreadsGroup(t *testing.T) {
 	sf := makeStackFile([]stack{
@@ -6538,9 +6346,7 @@ func TestCmdThreadsGroupFalse(t *testing.T) {
 	}
 }
 
-// ---------------------------------------------------------------------------
 // TestPerCommandHelp — per-command help system (Item 1)
-// ---------------------------------------------------------------------------
 
 func TestPerCommandHelp(t *testing.T) {
 	commands := []string{"hot", "tree", "trace", "callers", "threads", "filter", "events", "collapse", "diff", "lines", "info", "timeline"}
@@ -6597,9 +6403,7 @@ func TestGlobalHelpMentionsPerCommand(t *testing.T) {
 	}
 }
 
-// ---------------------------------------------------------------------------
 // TestUnknownFlagRejected — cobra rejects unknown flags
-// ---------------------------------------------------------------------------
 
 func TestUnknownFlagRejected(t *testing.T) {
 	code, _, stderr := runCLIForTest(t, []string{"hot", jfrFixture("cpu.jfr"), "--tp", "5"}, nil)
@@ -6611,9 +6415,7 @@ func TestUnknownFlagRejected(t *testing.T) {
 	}
 }
 
-// ---------------------------------------------------------------------------
 // TestFromNegativeDuration — --from -1s is rejected
-// ---------------------------------------------------------------------------
 
 func TestFromNegativeDuration(t *testing.T) {
 	code, _, stderr := runCLIForTest(t, []string{"hot", jfrFixture("cpu.jfr"), "--from", "-1s"}, nil)
@@ -6635,9 +6437,7 @@ func TestToNegativeDuration(t *testing.T) {
 	}
 }
 
-// ---------------------------------------------------------------------------
 // TestNoIdleHint — --no-idle hint for WALL profiles (Item 2)
-// ---------------------------------------------------------------------------
 
 func TestNoIdleHintCollapsed(t *testing.T) {
 	// Construct collapsed input with >50% idle leaf frames (wall event type).
@@ -6685,14 +6485,12 @@ func TestNoIdleHintBelowThreshold(t *testing.T) {
 func TestCmdTimelineTop(t *testing.T) {
 	parsed, err := parseJFRData(jfrFixture("cpu.jfr"), allEventTypes(), parseOpts{
 		collectTimestamps: true,
-		fromNanos:         -1,
-		toNanos:           -1,
 	})
 	if err != nil {
 		t.Fatalf("parseJFRData: %v", err)
 	}
 	out := captureOutput(func() {
-		cmdTimeline(parsed, "cpu", 10, "", "", false, false, nil, "", -1, -1, 3, false)
+		mustNoErr(t, cmdTimeline(parsed, timelineOpts{eventType: "cpu", buckets: 10, topN: 3}))
 	})
 	if !strings.Contains(out, "Top: 3") {
 		t.Errorf("expected 'Top: 3' in header, got:\n%s", out)
@@ -6726,15 +6524,13 @@ func TestCmdTimelineTop(t *testing.T) {
 func TestCmdTimelineTopExceedsBuckets(t *testing.T) {
 	parsed, err := parseJFRData(jfrFixture("cpu.jfr"), allEventTypes(), parseOpts{
 		collectTimestamps: true,
-		fromNanos:         -1,
-		toNanos:           -1,
 	})
 	if err != nil {
 		t.Fatalf("parseJFRData: %v", err)
 	}
 	// --top 100 with only 5 buckets: should show all non-empty buckets.
 	out := captureOutput(func() {
-		cmdTimeline(parsed, "cpu", 5, "", "", false, false, nil, "", -1, -1, 100, false)
+		mustNoErr(t, cmdTimeline(parsed, timelineOpts{eventType: "cpu", buckets: 5, topN: 100}))
 	})
 	lines := strings.Split(strings.TrimSpace(out), "\n")
 	dataLines := 0
@@ -6755,14 +6551,12 @@ func TestCmdTimelineTopExceedsBuckets(t *testing.T) {
 func TestCmdTimelinePct(t *testing.T) {
 	parsed, err := parseJFRData(jfrFixture("cpu.jfr"), allEventTypes(), parseOpts{
 		collectTimestamps: true,
-		fromNanos:         -1,
-		toNanos:           -1,
 	})
 	if err != nil {
 		t.Fatalf("parseJFRData: %v", err)
 	}
 	out := captureOutput(func() {
-		cmdTimeline(parsed, "cpu", 5, "", "Workload", false, false, nil, "", -1, -1, 0, true)
+		mustNoErr(t, cmdTimeline(parsed, timelineOpts{eventType: "cpu", buckets: 5, method: "Workload", pct: true}))
 	})
 	if !strings.Contains(out, "Pct") {
 		t.Errorf("expected 'Pct' column header, got:\n%s", out)
@@ -6785,30 +6579,30 @@ func TestCmdTimelinePct(t *testing.T) {
 }
 
 func TestCmdTimelinePctEmptyBucket(t *testing.T) {
-	parsed, err := parseJFRData(jfrFixture("cpu.jfr"), allEventTypes(), parseOpts{
-		collectTimestamps: true,
-		fromNanos:         -1,
-		toNanos:           -1,
-	})
-	if err != nil {
-		t.Fatalf("parseJFRData: %v", err)
+	parsed := &parsedProfile{
+		timedEvents: map[string][]timedEvent{
+			"cpu": {
+				{offsetNanos: 100_000_000, frames: []string{"Workload.run"}, lines: []uint32{0}, weight: 4},
+				{offsetNanos: 1_500_000_000, frames: []string{"Other.work"}, lines: []uint32{0}, weight: 5},
+			},
+		},
+		spanNanos: 3_000_000_000,
 	}
-	// Use a method that won't match in all buckets + many buckets to ensure some are empty.
+	// Bucket 0: 100% Workload; Bucket 1: 0% Workload (has Other); Bucket 2: completely empty (0/0 -> 0.0%).
 	out := captureOutput(func() {
-		cmdTimeline(parsed, "cpu", 40, "", "Workload", false, false, nil, "", -1, -1, 0, true)
+		if err := cmdTimeline(parsed, timelineOpts{eventType: "cpu", buckets: 3, method: "Workload", pct: true}); err != nil {
+			t.Fatalf("cmdTimeline: %v", err)
+		}
 	})
-	// Should not panic or produce NaN/Inf. All percentage values should be valid.
 	if strings.Contains(out, "NaN") || strings.Contains(out, "Inf") {
 		t.Errorf("unexpected NaN/Inf in output:\n%s", out)
 	}
-	// Empty buckets (where method has 0 matches) should show 0.0%.
-	lines := strings.Split(strings.TrimSpace(out), "\n")
-	for _, line := range lines {
-		if strings.Contains(line, "s-") && strings.Contains(line, "0.0%") {
-			return // found at least one 0.0% bucket
-		}
+	if !strings.Contains(out, "100.0%") {
+		t.Errorf("expected 100.0%% for bucket 0, got:\n%s", out)
 	}
-	// It's okay if all buckets have some matches with 40 buckets; just verify no errors.
+	if strings.Count(out, "0.0%") < 2 {
+		t.Errorf("expected 0.0%% for non-matching and empty buckets, got:\n%s", out)
+	}
 }
 
 func TestCmdTimelinePctRequiresMethod(t *testing.T) {
@@ -6834,14 +6628,12 @@ func TestCmdTimelinePctFlagBeforeFile(t *testing.T) {
 func TestCmdTimelineTopWithPct(t *testing.T) {
 	parsed, err := parseJFRData(jfrFixture("cpu.jfr"), allEventTypes(), parseOpts{
 		collectTimestamps: true,
-		fromNanos:         -1,
-		toNanos:           -1,
 	})
 	if err != nil {
 		t.Fatalf("parseJFRData: %v", err)
 	}
 	out := captureOutput(func() {
-		cmdTimeline(parsed, "cpu", 10, "", "Workload", false, false, nil, "", -1, -1, 3, true)
+		mustNoErr(t, cmdTimeline(parsed, timelineOpts{eventType: "cpu", buckets: 10, method: "Workload", topN: 3, pct: true}))
 	})
 	if !strings.Contains(out, "Top: 3") {
 		t.Errorf("expected 'Top: 3' in header, got:\n%s", out)
@@ -6900,14 +6692,12 @@ func TestParseTimelineCompare(t *testing.T) {
 func TestCmdTimelineCompare(t *testing.T) {
 	parsed, err := parseJFRData(jfrFixture("multi.jfr"), allEventTypes(), parseOpts{
 		collectTimestamps: true,
-		fromNanos:         -1,
-		toNanos:           -1,
 	})
 	if err != nil {
 		t.Fatalf("parseJFRData: %v", err)
 	}
 	out := captureOutput(func() {
-		if err := cmdTimelineCompare(parsed, "cpu", "wall", 8, "", false, "worker", -1, -1); err != nil {
+		if err := cmdTimelineCompare(parsed, timelineCompareOpts{leftEvent: "cpu", rightEvent: "wall", buckets: 8, thread: "worker"}); err != nil {
 			t.Fatalf("cmdTimelineCompare: %v", err)
 		}
 	})
@@ -6932,7 +6722,7 @@ func TestCmdTimelineCompareRatioNA(t *testing.T) {
 		spanNanos: 1_000_000_000,
 	}
 	out := captureOutput(func() {
-		if err := cmdTimelineCompare(parsed, "cpu", "wall", 1, "", false, "", -1, -1); err != nil {
+		if err := cmdTimelineCompare(parsed, timelineCompareOpts{leftEvent: "cpu", rightEvent: "wall", buckets: 1}); err != nil {
 			t.Fatalf("cmdTimelineCompare: %v", err)
 		}
 	})
@@ -6947,13 +6737,11 @@ func TestCmdTimelineCompareRatioNA(t *testing.T) {
 func TestCmdTimelineCompareMissingWall(t *testing.T) {
 	parsed, err := parseJFRData(jfrFixture("cpu.jfr"), allEventTypes(), parseOpts{
 		collectTimestamps: true,
-		fromNanos:         -1,
-		toNanos:           -1,
 	})
 	if err != nil {
 		t.Fatalf("parseJFRData: %v", err)
 	}
-	err = cmdTimelineCompare(parsed, "cpu", "wall", 5, "", false, "", -1, -1)
+	err = cmdTimelineCompare(parsed, timelineCompareOpts{leftEvent: "cpu", rightEvent: "wall", buckets: 5})
 	if err == nil {
 		t.Fatal("expected error when wall event is missing")
 	}
@@ -7048,9 +6836,7 @@ func TestTimelineHelpMentionsCompareConflicts(t *testing.T) {
 	}
 }
 
-// ---------------------------------------------------------------------------
 // TestAssertBelowNegative — --assert-below -5 is rejected
-// ---------------------------------------------------------------------------
 
 func TestAssertBelowNegative(t *testing.T) {
 	code, _, stderr := runCLIForTest(t, []string{"hot", jfrFixture("cpu.jfr"), "--assert-below", "-5"}, nil)
@@ -7072,9 +6858,7 @@ func TestAssertBelowZeroNoAssertion(t *testing.T) {
 	}
 }
 
-// ---------------------------------------------------------------------------
 // TestBucketsResolutionConflict — --buckets + --resolution is rejected
-// ---------------------------------------------------------------------------
 
 func TestBucketsResolutionConflict(t *testing.T) {
 	code, _, stderr := runCLIForTest(t, []string{"timeline", jfrFixture("cpu.jfr"), "--buckets", "10", "--resolution", "1s"}, nil)
@@ -7086,9 +6870,7 @@ func TestBucketsResolutionConflict(t *testing.T) {
 	}
 }
 
-// ---------------------------------------------------------------------------
 // TestPctOfZeroTotal — pctOf(n, 0) returns 0, not NaN
-// ---------------------------------------------------------------------------
 
 func TestPctOfZeroTotal(t *testing.T) {
 	result := pctOf(10, 0)
@@ -7097,9 +6879,7 @@ func TestPctOfZeroTotal(t *testing.T) {
 	}
 }
 
-// ---------------------------------------------------------------------------
 // TestGzipTruncatedChecksum — truncated .gz produces an error
-// ---------------------------------------------------------------------------
 
 func TestGzipTruncatedChecksum(t *testing.T) {
 	// Create a valid gzip stream, then truncate the last 4 bytes (CRC32 trailer).
@@ -7111,7 +6891,7 @@ func TestGzipTruncatedChecksum(t *testing.T) {
 	truncated := full[:len(full)-4]
 
 	tmp := filepath.Join(t.TempDir(), "bad.txt.gz")
-	os.WriteFile(tmp, truncated, 0644)
+	mustNoErr(t, os.WriteFile(tmp, truncated, 0644))
 
 	rc, err := openReader(tmp)
 	if err != nil {
@@ -7124,9 +6904,7 @@ func TestGzipTruncatedChecksum(t *testing.T) {
 	}
 }
 
-// ---------------------------------------------------------------------------
 // TestScanChunkHeadersMaxUint64Size — oversized chunk size is rejected
-// ---------------------------------------------------------------------------
 
 func TestScanChunkHeadersMaxUint64Size(t *testing.T) {
 	// Build a minimal chunk header with magic + MaxUint64 as size.
@@ -7169,9 +6947,7 @@ func TestScanChunkHeadersOverflowSecondChunk(t *testing.T) {
 	}
 }
 
-// ---------------------------------------------------------------------------
 // Perf event name tests — ActiveSetting-based event classification
-// ---------------------------------------------------------------------------
 
 func TestNormalizeExecEvent(t *testing.T) {
 	tests := []struct {
@@ -7286,8 +7062,7 @@ func TestEventsBranchMisses(t *testing.T) {
 
 func TestHotBranchMissesAutoSelect(t *testing.T) {
 	pctx, err := preprocessProfile(preprocessOpts{
-		path:    jfrFixture("branch-misses.jfr"),
-		command: "hot",
+		path: jfrFixture("branch-misses.jfr"),
 	})
 	if err != nil {
 		t.Fatalf("preprocessProfile: %v", err)
@@ -7304,7 +7079,6 @@ func TestHotBranchMissesExplicit(t *testing.T) {
 	pctx, err := preprocessProfile(preprocessOpts{
 		eventFlag: "branch-misses",
 		path:      jfrFixture("branch-misses.jfr"),
-		command:   "hot",
 	})
 	if err != nil {
 		t.Fatalf("preprocessProfile: %v", err)
@@ -7321,7 +7095,6 @@ func TestHotBranchMissesCpuFails(t *testing.T) {
 	pctx, err := preprocessProfile(preprocessOpts{
 		eventFlag: "cpu",
 		path:      jfrFixture("branch-misses.jfr"),
-		command:   "hot",
 	})
 	if err != nil {
 		t.Fatalf("preprocessProfile: %v", err)
@@ -7345,7 +7118,6 @@ func TestPreprocessBranchMissesCollapsedReject(t *testing.T) {
 	_, err = preprocessProfile(preprocessOpts{
 		eventFlag: "branch-misses",
 		path:      tmp.Name(),
-		command:   "hot",
 	})
 	if err == nil {
 		t.Fatalf("expected error for unknown event on collapsed text")
@@ -7372,7 +7144,6 @@ func TestPostParseValidationUnknownEvent(t *testing.T) {
 	_, err := preprocessProfile(preprocessOpts{
 		eventFlag: "cache-misses",
 		path:      jfrFixture("cpu.jfr"),
-		command:   "hot",
 	})
 	if err == nil {
 		t.Fatalf("expected error for 'cache-misses' on cpu.jfr")
@@ -7388,7 +7159,6 @@ func TestHotBranchMissesExplicitWithEmptyWindow(t *testing.T) {
 	pctx, err := preprocessProfile(preprocessOpts{
 		eventFlag: "branch-misses",
 		path:      jfrFixture("branch-misses.jfr"),
-		command:   "hot",
 		fromStr:   "1h",
 	})
 	if err != nil {
@@ -7404,7 +7174,6 @@ func TestHotCacheMissesOnCpuWithEmptyWindow(t *testing.T) {
 	_, err := preprocessProfile(preprocessOpts{
 		eventFlag: "cache-misses",
 		path:      jfrFixture("cpu.jfr"),
-		command:   "hot",
 		fromStr:   "1h",
 	})
 	if err == nil {
@@ -7435,8 +7204,6 @@ func TestParseJFRStrictWallFilterNoWideningTimed(t *testing.T) {
 	// also respect strict filters.
 	parsed, err := parseJFRData(jfrFixture("multi.jfr"), singleEventType("wall"), parseOpts{
 		collectTimestamps: true,
-		fromNanos:         -1,
-		toNanos:           -1,
 	})
 	if err != nil {
 		t.Fatalf("parseJFRData: %v", err)
@@ -7466,9 +7233,7 @@ func TestParseJFRAllEventsDiscoversBranchMisses(t *testing.T) {
 	}
 }
 
-// ---------------------------------------------------------------------------
 // Diff tests for perf event names
-// ---------------------------------------------------------------------------
 
 func TestDiffBranchMissesSameFile(t *testing.T) {
 	path := jfrFixture("branch-misses.jfr")
@@ -7514,5 +7279,128 @@ func TestDiffCpuVsBranchMissesExplicitBranchMisses(t *testing.T) {
 	// All branch-misses methods should be NEW (before has no branch-misses)
 	if !strings.Contains(stdout, "NEW") {
 		t.Errorf("expected NEW entries (no branch-misses in before), got:\n%s", stdout)
+	}
+}
+
+func TestSingleFileWindowDiffMatchesTwoParses(t *testing.T) {
+	path := jfrFixture("cpu.jfr")
+	cases := []struct {
+		name  string
+		w1    durationWindow
+		w2    durationWindow
+		flags []string
+	}{
+		{
+			name:  "overlapping windows",
+			w1:    durationWindow{fromNanos: 0, toNanos: 3_000_000_000, specified: true},
+			w2:    durationWindow{fromNanos: 1_000_000_000, toNanos: 4_000_000_000, specified: true},
+			flags: []string{"--from", "0s", "--to", "3s", "--vs-from", "1s", "--vs-to", "4s"},
+		},
+		{
+			name:  "open-ended windows",
+			w1:    durationWindow{fromNanos: -1, toNanos: 2_000_000_000, specified: true},
+			w2:    durationWindow{fromNanos: 2_000_000_000, toNanos: -1, specified: true},
+			flags: []string{"--to", "2s", "--vs-from", "2s"},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			p1, err := parseJFRData(path, allEventTypes(), parseOpts{collectTimestamps: true, window: &tc.w1})
+			mustNoErr(t, err)
+			p2, err := parseJFRData(path, allEventTypes(), parseOpts{collectTimestamps: true, window: &tc.w2})
+			mustNoErr(t, err)
+			want := captureOutput(func() {
+				cmdDiff(p1.stacksByEvent["cpu"], p2.stacksByEvent["cpu"], 0.5, 0, false)
+			})
+			got := captureOutput(func() {
+				mustNoErr(t, runSingleFileWindowDiff(path, tc.w1, tc.w2, "cpu", "", 0.5, 0, false))
+			})
+			if got != want {
+				t.Errorf("single-pass diff mismatch:\ngot:\n%s\nwant:\n%s", got, want)
+			}
+			args := append([]string{"diff", path, "-e", "cpu"}, tc.flags...)
+			code, cliOut, stderr := runCLIForTest(t, args, nil)
+			if code != 0 {
+				t.Fatalf("CLI diff %v failed (code %d): %s", args, code, stderr)
+			}
+			if cliOut != want {
+				t.Errorf("CLI single-pass diff mismatch:\ngot:\n%s\nwant:\n%s", cliOut, want)
+			}
+		})
+	}
+}
+
+func TestDeterministicTieBreaking(t *testing.T) {
+	sf := makeStackFile([]stack{
+		{frames: []string{"Root.main", "com/b/Mod.beta"}, lines: []uint32{1, 20}, count: 10, thread: "worker-b"},
+		{frames: []string{"Root.main", "com/a/Mod.alpha"}, lines: []uint32{1, 10}, count: 10, thread: "worker-a"},
+	})
+	other := makeStackFile([]stack{
+		{frames: []string{"Root.main", "com/c/Mod.gamma"}, lines: []uint32{1, 30}, count: 10, thread: "worker-c"},
+		{frames: []string{"Root.main", "com/d/Mod.delta"}, lines: []uint32{1, 40}, count: 10, thread: "worker-d"},
+	})
+
+	wantHot := captureOutput(func() { mustNoErr(t, cmdHot(sf, 0, false, 0)) })
+	wantTree := computeTreeString(sf, "", 4, 0)
+	wantThreads := captureOutput(func() { cmdThreads(sf, 0, false) })
+	wantLines := captureOutput(func() { mustNoErr(t, cmdLines(sf, "Mod", 0, false)) })
+	wantDiff := captureOutput(func() { cmdDiff(sf, other, 0.5, 0, false) })
+
+	for i := range 20 {
+		if got := captureOutput(func() { mustNoErr(t, cmdHot(sf, 0, false, 0)) }); got != wantHot {
+			t.Fatalf("iter %d: non-deterministic hot output", i)
+		}
+		if got := computeTreeString(sf, "", 4, 0); got != wantTree {
+			t.Fatalf("iter %d: non-deterministic tree output", i)
+		}
+		if got := captureOutput(func() { cmdThreads(sf, 0, false) }); got != wantThreads {
+			t.Fatalf("iter %d: non-deterministic threads output", i)
+		}
+		if got := captureOutput(func() { mustNoErr(t, cmdLines(sf, "Mod", 0, false)) }); got != wantLines {
+			t.Fatalf("iter %d: non-deterministic lines output", i)
+		}
+		if got := captureOutput(func() { cmdDiff(sf, other, 0.5, 0, false) }); got != wantDiff {
+			t.Fatalf("iter %d: non-deterministic diff output", i)
+		}
+	}
+}
+
+func TestUpdateAndInitReturnErrors(t *testing.T) {
+	origFetch := latestReleaseTag
+	origVer := version
+	t.Cleanup(func() {
+		latestReleaseTag = origFetch
+		version = origVer
+	})
+
+	version = "dev"
+	if err := cmdUpdate(false); err == nil || !strings.Contains(err.Error(), "dev build") {
+		t.Fatalf("expected dev build error from cmdUpdate, got %v", err)
+	}
+
+	version = "0.22"
+	latestReleaseTag = func(repo string, timeout time.Duration) (string, error) {
+		return "v0.22", nil
+	}
+	out := captureOutput(func() {
+		mustNoErr(t, cmdUpdate(true))
+	})
+	if !strings.Contains(out, "already the latest version") {
+		t.Errorf("expected already-latest message, got %q", out)
+	}
+
+	if err := cmdInit(initOpts{asprof: "/nonexistent/asprof"}); err == nil || !strings.Contains(err.Error(), "asprof not found") {
+		t.Fatalf("expected error for missing --asprof, got %v", err)
+	}
+}
+
+func TestCaptureOutputLargePayload(t *testing.T) {
+	payload := strings.Repeat("x", 128*1024)
+	got := captureOutput(func() {
+		fmt.Print(payload)
+	})
+	if len(got) != len(payload) {
+		t.Fatalf("captured %d bytes, want %d", len(got), len(payload))
 	}
 }

@@ -79,12 +79,7 @@ func parsePprofData(path string, stackEvents map[string]struct{}) (*parsedProfil
 	defer f.Close()
 
 	// profile.Parse handles gzip detection internally.
-	prof, err := profile.Parse(f)
-	if err != nil {
-		return nil, fmt.Errorf("pprof parse: %w", err)
-	}
-
-	return buildParsedProfile(prof, stackEvents)
+	return parsePprofFromReader(f, stackEvents)
 }
 
 func parsePprofFromReader(r io.Reader, stackEvents map[string]struct{}) (*parsedProfile, error) {
@@ -123,6 +118,12 @@ func buildParsedProfile(prof *profile.Profile, stackEvents map[string]struct{}) 
 	}
 
 	for _, sample := range prof.Sample {
+		var (
+			resolved bool
+			frames   []string
+			lines    []uint32
+			key      stackKey
+		)
 		for eventType, mapping := range mappings {
 			if mapping.valueIdx >= len(sample.Value) {
 				continue
@@ -140,21 +141,20 @@ func buildParsedProfile(prof *profile.Profile, stackEvents map[string]struct{}) 
 				continue
 			}
 
-			frames, lines := resolvePprofStack(sample)
+			if !resolved {
+				resolved = true
+				frames, lines = resolvePprofStack(sample)
+				if len(frames) > 0 {
+					key = stackKey{
+						frames: buildStackKeyWithLines(frames, lines),
+						thread: extractPprofThread(sample),
+					}
+				}
+			}
 			if len(frames) == 0 {
 				continue
 			}
-
-			thread := extractPprofThread(sample)
-			key := stackKey{
-				frames: buildStackKeyWithLines(frames, lines),
-				thread: thread,
-			}
-			if v, ok := agg[key]; ok {
-				v.count += int(value)
-			} else {
-				agg[key] = &aggValue{frames: frames, lines: lines, count: int(value)}
-			}
+			addAggSample(agg, key, frames, lines, int(value))
 		}
 	}
 
@@ -225,17 +225,12 @@ func resolvePprofStack(sample *profile.Sample) ([]string, []uint32) {
 	return frames, lines
 }
 
-// extractPprofThread gets thread info from pprof labels.
 func extractPprofThread(sample *profile.Sample) string {
-	for k, v := range sample.Label {
-		if k == "thread" && len(v) > 0 {
-			return v[0]
-		}
+	if v := sample.Label["thread"]; len(v) > 0 {
+		return v[0]
 	}
-	for k, v := range sample.NumLabel {
-		if k == "thread_id" && len(v) > 0 {
-			return fmt.Sprintf("thread-%d", v[0])
-		}
+	if v := sample.NumLabel["thread_id"]; len(v) > 0 {
+		return fmt.Sprintf("thread-%d", v[0])
 	}
 	return ""
 }

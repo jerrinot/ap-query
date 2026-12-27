@@ -177,7 +177,7 @@ func TestTimelinePartialBucket(t *testing.T) {
 		"cpu": {{offsetNanos: 800_000_000, weight: 7}},
 	}}
 	out := captureOutput(func() {
-		if err := cmdTimeline(parsed, "cpu", 0, "1s", "", false, false, nil, "", -1, -1, 0, false); err != nil {
+		if err := cmdTimeline(parsed, timelineOpts{eventType: "cpu", resolution: "1s"}); err != nil {
 			t.Fatal(err)
 		}
 	})
@@ -529,7 +529,7 @@ func TestTimelineTopKeepsOverlayOnlyBuckets(t *testing.T) {
 		4: {"1.0s-2.0s 0 1", "2.0s-3.0s 5 0", "3.0s-4.0s 0 1"},
 	} {
 		out := captureOutput(func() {
-			if err := cmdTimeline(p, "cpu", 4, "", "", false, false, nil, "", -1, -1, top, false, "work"); err != nil {
+			if err := cmdTimeline(p, timelineOpts{eventType: "cpu", buckets: 4, topN: top, overlays: []string{"work"}}); err != nil {
 				t.Fatal(err)
 			}
 		})

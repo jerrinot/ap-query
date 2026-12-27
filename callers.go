@@ -3,7 +3,6 @@ package main
 import (
 	"fmt"
 	"os"
-	"regexp"
 
 	"github.com/spf13/cobra"
 )
@@ -22,16 +21,14 @@ func newCallersCmd() *cobra.Command {
 			if method == "" {
 				return fmt.Errorf("-m/--method required")
 			}
-			pctx, err := preprocessProfile(shared.toOpts(args[0], "callers"))
+			pctx, err := preprocessProfile(shared.toOpts(args[0]))
 			if err != nil {
 				return err
 			}
 			sf := pctx.sf
-			if hide != "" {
-				re, err := regexp.Compile(hide)
-				if err != nil {
-					return fmt.Errorf("invalid --hide regex: %v", err)
-				}
+			if re, err := compileHideRegex(hide); err != nil {
+				return err
+			} else if re != nil {
 				sf = sf.hideFrames(re)
 			}
 			cmdCallers(sf, method, depth, minPct)
@@ -48,7 +45,7 @@ func newCallersCmd() *cobra.Command {
 
 func cmdCallers(sf *stackFile, method string, maxDepth int, minPct float64) {
 	if sf.totalSamples == 0 {
-		fmt.Fprintln(os.Stdout, "no samples (empty profile or all filtered out)")
+		fmt.Println("no samples (empty profile or all filtered out)")
 		return
 	}
 	pt := buildCallersPT(sf, method)

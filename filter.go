@@ -20,7 +20,7 @@ func newFilterCmd() *cobra.Command {
 			if method == "" {
 				return fmt.Errorf("-m/--method required")
 			}
-			pctx, err := preprocessProfile(shared.toOpts(args[0], "filter"))
+			pctx, err := preprocessProfile(shared.toOpts(args[0]))
 			if err != nil {
 				return err
 			}
@@ -36,7 +36,7 @@ func newFilterCmd() *cobra.Command {
 
 func cmdFilter(sf *stackFile, method string, includeCallers bool) {
 	if sf.totalSamples == 0 {
-		fmt.Fprintln(os.Stdout, "no samples (empty profile or all filtered out)")
+		fmt.Println("no samples (empty profile or all filtered out)")
 		return
 	}
 	matched := 0
