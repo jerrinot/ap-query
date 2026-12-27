@@ -2,7 +2,7 @@ package main
 
 import (
 	"fmt"
-	"os"
+	"io"
 	"sort"
 	"strings"
 	"time"
@@ -10,7 +10,7 @@ import (
 	"github.com/spf13/cobra"
 )
 
-func newSpansCmd() *cobra.Command {
+func newSpansCmd(ioStreams appIO) *cobra.Command {
 	var shared sharedFlags
 	var top int
 	var list bool
@@ -47,15 +47,15 @@ slowest commit or request, then drill down with --span TAG on hot/tree/callers/t
 			opts.spanMin = ""
 			opts.collectSpans = true
 			opts.skipStackFilters = true
-			pctx, err := preprocessProfile(opts)
+			pctx, err := preprocessProfile(ioStreams, opts)
 			if err != nil {
 				return err
 			}
 			if !pctx.parsed.spanEventSeen {
-				fmt.Fprintln(os.Stderr, "warning: recording has no profiler.Span events (needs async-profiler 4.5+ and an instrumented application)")
+				fmt.Fprintln(ioStreams.err, "warning: recording has no profiler.Span events (needs async-profiler 4.5+ and an instrumented application)")
 			}
 			if list {
-				cmdSpansList(pctx, filter, top)
+				cmdSpansList(ioStreams.out, pctx, filter, top)
 			} else {
 				events := pctx.parsed.timedEvents[pctx.eventType]
 				if shared.thread != "" {
@@ -64,7 +64,7 @@ slowest commit or request, then drill down with --span TAG on hot/tree/callers/t
 				if shared.noIdle {
 					events = filterIdleEvents(events)
 				}
-				cmdSpansSummary(pctx, events, filter, top)
+				cmdSpansSummary(ioStreams.out, pctx, events, filter, top)
 			}
 			return nil
 		},
@@ -151,7 +151,7 @@ func samplesInSpans(spans []spanEvent, events []timedEvent, stats map[string]*sp
 	}
 }
 
-func cmdSpansSummary(pctx *profileContext, events []timedEvent, filter *spanFilter, top int) {
+func cmdSpansSummary(w io.Writer, pctx *profileContext, events []timedEvent, filter *spanFilter, top int) {
 	stats := make(map[string]*spanTagStats)
 	for i := range pctx.parsed.spans {
 		s := &pctx.parsed.spans[i]
@@ -171,7 +171,7 @@ func cmdSpansSummary(pctx *profileContext, events []timedEvent, filter *spanFilt
 		st.threads[s.tid] = struct{}{}
 	}
 	if len(stats) == 0 {
-		fmt.Println("No spans match.")
+		fmt.Fprintln(w, "No spans match.")
 		return
 	}
 	samplesInSpans(pctx.parsed.spans, events, stats)
@@ -191,22 +191,22 @@ func cmdSpansSummary(pctx *profileContext, events []timedEvent, filter *spanFilt
 	})
 
 	totalSamples := sumEventWeights(events)
-	fmt.Printf("Span tags: %d (%s samples: %d in window)\n", len(rows), pctx.eventType, totalSamples)
-	fmt.Printf("%-8s %-8s %-8s %-8s %-6s %-7s %s\n", "samples", "share", "spans", "total", "max", "threads", "tag  [pools]")
+	fmt.Fprintf(w, "Span tags: %d (%s samples: %d in window)\n", len(rows), pctx.eventType, totalSamples)
+	fmt.Fprintf(w, "%-8s %-8s %-8s %-8s %-6s %-7s %s\n", "samples", "share", "spans", "total", "max", "threads", "tag  [pools]")
 	shown := 0
 	for _, st := range rows {
 		if top > 0 && shown >= top {
-			fmt.Printf("... %d more tags\n", len(rows)-shown)
+			fmt.Fprintf(w, "... %d more tags\n", len(rows)-shown)
 			break
 		}
-		fmt.Printf("%-8d %-8s %-8d %-8s %-6s %-7d %s  [%s]\n",
+		fmt.Fprintf(w, "%-8d %-8s %-8d %-8s %-6s %-7d %s  [%s]\n",
 			st.samples, fmt.Sprintf("%.1f%%", pctOf(st.samples, totalSamples)), st.count, formatSpanDuration(st.total),
 			formatSpanDuration(st.longest), len(st.threads), st.tag, formatPools(st.poolHint))
 		shown++
 	}
 }
 
-func cmdSpansList(pctx *profileContext, filter *spanFilter, top int) {
+func cmdSpansList(w io.Writer, pctx *profileContext, filter *spanFilter, top int) {
 	spans := make([]*spanEvent, 0, len(pctx.parsed.spans))
 	for i := range pctx.parsed.spans {
 		s := &pctx.parsed.spans[i]
@@ -215,7 +215,7 @@ func cmdSpansList(pctx *profileContext, filter *spanFilter, top int) {
 		}
 	}
 	if len(spans) == 0 {
-		fmt.Println("No spans match.")
+		fmt.Fprintln(w, "No spans match.")
 		return
 	}
 	sort.Slice(spans, func(i, j int) bool {
@@ -224,15 +224,15 @@ func cmdSpansList(pctx *profileContext, filter *spanFilter, top int) {
 		}
 		return spans[i].offsetNanos < spans[j].offsetNanos
 	})
-	fmt.Printf("Spans: %d, longest first (start is UTC, offset is from recording start)\n", len(spans))
-	fmt.Printf("%-24s %-9s %-9s %-24s %s\n", "start", "offset", "duration", "thread", "tag")
+	fmt.Fprintf(w, "Spans: %d, longest first (start is UTC, offset is from recording start)\n", len(spans))
+	fmt.Fprintf(w, "%-24s %-9s %-9s %-24s %s\n", "start", "offset", "duration", "thread", "tag")
 	for i, s := range spans {
 		if top > 0 && i >= top {
-			fmt.Printf("... %d more spans\n", len(spans)-i)
+			fmt.Fprintf(w, "... %d more spans\n", len(spans)-i)
 			break
 		}
 		start := time.Unix(0, pctx.parsed.originNanos+s.offsetNanos).UTC().Format("2006-01-02T15:04:05.000Z")
-		fmt.Printf("%-24s %-9s %-9s %-24s %s\n", start, formatSpanDuration(s.offsetNanos), formatSpanDuration(s.durationNanos), s.thread, s.tag)
+		fmt.Fprintf(w, "%-24s %-9s %-9s %-24s %s\n", start, formatSpanDuration(s.offsetNanos), formatSpanDuration(s.durationNanos), s.thread, s.tag)
 	}
 }
 

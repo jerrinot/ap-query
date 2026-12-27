@@ -2,12 +2,12 @@ package main
 
 import (
 	"fmt"
-	"os"
+	"io"
 
 	"github.com/spf13/cobra"
 )
 
-func newCallersCmd() *cobra.Command {
+func newCallersCmd(ioStreams appIO) *cobra.Command {
 	var shared sharedFlags
 	var method string
 	var depth int
@@ -21,7 +21,7 @@ func newCallersCmd() *cobra.Command {
 			if method == "" {
 				return fmt.Errorf("-m/--method required")
 			}
-			pctx, err := preprocessProfile(shared.toOpts(args[0]))
+			pctx, err := preprocessProfile(ioStreams, shared.toOpts(args[0]))
 			if err != nil {
 				return err
 			}
@@ -31,7 +31,7 @@ func newCallersCmd() *cobra.Command {
 			} else if re != nil {
 				sf = sf.hideFrames(re)
 			}
-			cmdCallers(sf, method, depth, minPct)
+			cmdCallers(ioStreams.out, sf, method, depth, minPct)
 			return nil
 		},
 	}
@@ -43,11 +43,11 @@ func newCallersCmd() *cobra.Command {
 	return cmd
 }
 
-func cmdCallers(sf *stackFile, method string, maxDepth int, minPct float64) {
+func cmdCallers(w io.Writer, sf *stackFile, method string, maxDepth int, minPct float64) {
 	if sf.totalSamples == 0 {
-		fmt.Println("no samples (empty profile or all filtered out)")
+		fmt.Fprintln(w, "no samples (empty profile or all filtered out)")
 		return
 	}
 	pt := buildCallersPT(sf, method)
-	pt.fprintTree(os.Stdout, sf, method, maxDepth, minPct, false)
+	pt.fprintTree(w, sf, method, maxDepth, minPct, false)
 }

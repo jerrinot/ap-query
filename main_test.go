@@ -22,35 +22,20 @@ import (
 
 // Test helpers
 
-func captureStream(stream **os.File, f func()) string {
-	old := *stream
-	r, w, err := os.Pipe()
-	if err != nil {
-		panic(err)
-	}
-	*stream = w
-
+func captureOut(fn func(io.Writer)) string {
 	var buf bytes.Buffer
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		defer r.Close()
-		io.Copy(&buf, r)
-	}()
-
-	func() {
-		defer func() {
-			*stream = old
-			w.Close()
-		}()
-		f()
-	}()
-	<-done
+	fn(&buf)
 	return buf.String()
 }
 
-func captureOutput(f func()) string {
-	return captureStream(&os.Stdout, f)
+func captureAppOut(fn func(appIO)) string {
+	var buf bytes.Buffer
+	fn(appIO{in: strings.NewReader(""), out: &buf, err: io.Discard})
+	return buf.String()
+}
+
+func discardIO() appIO {
+	return appIO{in: strings.NewReader(""), out: io.Discard, err: io.Discard}
 }
 
 func mustNoErr(t *testing.T, err error) {
@@ -71,50 +56,13 @@ func makeStackFile(stacks []stack) *stackFile {
 
 func runCLIForTest(t *testing.T, args []string, stdin io.Reader) (int, string, string) {
 	t.Helper()
-	cmdArgs := append([]string{"-test.run=TestHelperProcessMain", "--"}, args...)
-	cmd := exec.Command(os.Args[0], cmdArgs...)
-	cmd.Env = append(os.Environ(), "GO_WANT_HELPER_PROCESS=1")
-	if stdin != nil {
-		cmd.Stdin = stdin
+	if stdin == nil {
+		stdin = strings.NewReader("")
 	}
 	var stdout bytes.Buffer
 	var stderr bytes.Buffer
-	cmd.Stdout = &stdout
-	cmd.Stderr = &stderr
-
-	err := cmd.Run()
-	exitCode := 0
-	if err != nil {
-		if ee, ok := err.(*exec.ExitError); ok {
-			exitCode = ee.ExitCode()
-		} else {
-			t.Fatalf("helper process failed: %v", err)
-		}
-	}
-
+	exitCode := runCLI(args, appIO{in: stdin, out: &stdout, err: &stderr})
 	return exitCode, stdout.String(), stderr.String()
-}
-
-func TestHelperProcessMain(t *testing.T) {
-	if os.Getenv("GO_WANT_HELPER_PROCESS") != "1" {
-		return
-	}
-
-	sep := -1
-	for i, a := range os.Args {
-		if a == "--" {
-			sep = i
-			break
-		}
-	}
-	if sep < 0 {
-		fmt.Fprintln(os.Stderr, "error: missing test helper separator")
-		os.Exit(2)
-	}
-
-	os.Args = append([]string{"ap-query"}, os.Args[sep+1:]...)
-	main()
-	os.Exit(0)
 }
 
 func TestVersionOutput(t *testing.T) {
@@ -247,8 +195,8 @@ func TestCmdHotDualOutput(t *testing.T) {
 		{frames: []string{"A.a", "D.d"}, lines: []uint32{0, 0}, count: 3, thread: "main"},
 	})
 
-	out := captureOutput(func() {
-		mustNoErr(t, cmdHot(sf, 0, false, 0))
+	out := captureOut(func(w io.Writer) {
+		mustNoErr(t, cmdHot(w, sf, 0, false, 0))
 	})
 
 	if !strings.Contains(out, "=== RANK BY SELF TIME ===") {
@@ -345,8 +293,8 @@ func TestCmdCollapse(t *testing.T) {
 		{frames: []string{"X.x", "Y.y"}, lines: []uint32{0, 0}, count: 3, thread: ""},
 	})
 
-	out := captureOutput(func() {
-		cmdCollapse(sf)
+	out := captureOut(func(w io.Writer) {
+		cmdCollapse(w, sf)
 	})
 
 	lines := strings.Split(strings.TrimSpace(out), "\n")
@@ -386,8 +334,8 @@ func TestCmdDiff(t *testing.T) {
 		{frames: []string{"com.example.D.newMethod"}, lines: []uint32{0}, count: 5, thread: "main"},
 	})
 
-	out := captureOutput(func() {
-		cmdDiff(before, after, 0.5, 0, false)
+	out := captureOut(func(w io.Writer) {
+		cmdDiff(w, before, after, 0.5, 0, false)
 	})
 
 	if !strings.Contains(out, "REGRESSION") {
@@ -421,8 +369,8 @@ func TestCmdDiffNoChanges(t *testing.T) {
 		{frames: []string{"A.a"}, lines: []uint32{0}, count: 10, thread: "main"},
 	})
 
-	out := captureOutput(func() {
-		cmdDiff(sf, sf, 0.5, 0, false)
+	out := captureOut(func(w io.Writer) {
+		cmdDiff(w, sf, sf, 0.5, 0, false)
 	})
 
 	if !strings.Contains(out, "no significant changes") {
@@ -437,8 +385,8 @@ func TestCmdLines(t *testing.T) {
 		{frames: []string{"A.a", "com.example.B.process"}, lines: []uint32{10, 42}, count: 2, thread: "worker"},
 	})
 
-	out := captureOutput(func() {
-		mustNoErr(t, cmdLines(sf, "B.process", 0, false))
+	out := captureOut(func(w io.Writer) {
+		mustNoErr(t, cmdLines(w, sf, "B.process", 0, false))
 	})
 
 	if !strings.Contains(out, "SOURCE:LINE") {
@@ -467,8 +415,8 @@ func TestCmdLinesNoMatch(t *testing.T) {
 		{frames: []string{"A.a", "B.b"}, lines: []uint32{10, 20}, count: 5, thread: "main"},
 	})
 
-	out := captureOutput(func() {
-		mustNoErr(t, cmdLines(sf, "Nonexistent", 0, false))
+	out := captureOut(func(w io.Writer) {
+		mustNoErr(t, cmdLines(w, sf, "Nonexistent", 0, false))
 	})
 
 	if !strings.Contains(out, "no stacks matching") {
@@ -482,8 +430,8 @@ func TestCmdInfo(t *testing.T) {
 		{frames: []string{"C.c"}, lines: []uint32{0}, count: 5, thread: "worker"},
 	})
 
-	out := captureOutput(func() {
-		cmdInfo(sf, infoOpts{eventType: "cpu", hasMetadata: true, eventCounts: map[string]int{"cpu": 15}, topThreads: 5, topMethods: 10})
+	out := captureOut(func(w io.Writer) {
+		cmdInfo(w, sf, infoOpts{eventType: "cpu", hasMetadata: true, eventCounts: map[string]int{"cpu": 15}, topThreads: 5, topMethods: 10})
 	})
 
 	if !strings.Contains(out, "=== THREADS (top") {
@@ -511,8 +459,8 @@ func TestCmdInfoDurationHeader(t *testing.T) {
 		{frames: []string{"A.a", "B.b"}, lines: []uint32{10, 20}, count: 100, thread: "main"},
 	})
 
-	out := captureOutput(func() {
-		cmdInfo(sf, infoOpts{eventType: "cpu", hasMetadata: true, eventCounts: map[string]int{"cpu": 100}, topThreads: 5, topMethods: 10, spanNanos: 30_000_000_000}) // 30s
+	out := captureOut(func(w io.Writer) {
+		cmdInfo(w, sf, infoOpts{eventType: "cpu", hasMetadata: true, eventCounts: map[string]int{"cpu": 100}, topThreads: 5, topMethods: 10, spanNanos: 30_000_000_000}) // 30s
 	})
 
 	if !strings.Contains(out, "Duration: 30.0s") {
@@ -532,8 +480,8 @@ func TestCmdInfoNoDurationForNonJFR(t *testing.T) {
 		{frames: []string{"A.a"}, lines: []uint32{0}, count: 10, thread: "main"},
 	})
 
-	out := captureOutput(func() {
-		cmdInfo(sf, infoOpts{eventType: "cpu", topThreads: 5, topMethods: 10})
+	out := captureOut(func(w io.Writer) {
+		cmdInfo(w, sf, infoOpts{eventType: "cpu", topThreads: 5, topMethods: 10})
 	})
 
 	if strings.Contains(out, "Duration:") {
@@ -546,8 +494,8 @@ func TestCmdInfoAlsoAvailable(t *testing.T) {
 		{frames: []string{"A.a"}, lines: []uint32{0}, count: 10, thread: "main"},
 	})
 
-	out := captureOutput(func() {
-		cmdInfo(sf, infoOpts{eventType: "wall", hasMetadata: true, eventCounts: map[string]int{"wall": 10, "cpu": 200, "alloc": 50}, topThreads: 5, topMethods: 10})
+	out := captureOut(func(w io.Writer) {
+		cmdInfo(w, sf, infoOpts{eventType: "wall", hasMetadata: true, eventCounts: map[string]int{"wall": 10, "cpu": 200, "alloc": 50}, topThreads: 5, topMethods: 10})
 	})
 
 	if !strings.Contains(out, "Event: wall") {
@@ -571,8 +519,8 @@ func TestCmdInfoExpand(t *testing.T) {
 		{frames: []string{"A.a", "D.d"}, lines: []uint32{10, 40}, count: 3, thread: "worker"},
 	})
 
-	out := captureOutput(func() {
-		cmdInfo(sf, infoOpts{eventType: "cpu", expand: 2, topThreads: 10, topMethods: 20})
+	out := captureOut(func(w io.Writer) {
+		cmdInfo(w, sf, infoOpts{eventType: "cpu", expand: 2, topThreads: 10, topMethods: 20})
 	})
 
 	// Should have drill-down sections for top 2 methods (C.c and B.b)
@@ -601,8 +549,8 @@ func TestCmdInfoExpandZero(t *testing.T) {
 		{frames: []string{"A.a", "B.b"}, lines: []uint32{10, 20}, count: 10, thread: "main"},
 	})
 
-	out := captureOutput(func() {
-		cmdInfo(sf, infoOpts{eventType: "cpu", topThreads: 10, topMethods: 20})
+	out := captureOut(func(w io.Writer) {
+		cmdInfo(w, sf, infoOpts{eventType: "cpu", topThreads: 10, topMethods: 20})
 	})
 
 	if strings.Contains(out, "DRILL-DOWN") {
@@ -616,8 +564,8 @@ func TestCmdInfoExpandNoLineInfo(t *testing.T) {
 		{frames: []string{"C.c"}, lines: []uint32{0}, count: 5, thread: "main"},
 	})
 
-	out := captureOutput(func() {
-		cmdInfo(sf, infoOpts{eventType: "cpu", expand: 2, topThreads: 10, topMethods: 20})
+	out := captureOut(func(w io.Writer) {
+		cmdInfo(w, sf, infoOpts{eventType: "cpu", expand: 2, topThreads: 10, topMethods: 20})
 	})
 
 	// Drill-down should appear but without lines section
@@ -1084,8 +1032,8 @@ func TestCrossEventCombinedAssignment(t *testing.T) {
 		"wall": wallSF,
 	}
 
-	out := captureOutput(func() {
-		cmdInfo(cpuSF, infoOpts{
+	out := captureOut(func(w io.Writer) {
+		cmdInfo(w, cpuSF, infoOpts{
 			eventType:     "cpu",
 			hasMetadata:   true,
 			eventCounts:   map[string]int{"cpu": 100, "wall": 100},
@@ -1115,8 +1063,8 @@ func TestCmdInfoCrossEventSkippedWithZeroSamples(t *testing.T) {
 		"wall": wallSF,
 	}
 
-	out := captureOutput(func() {
-		cmdInfo(cpuSF, infoOpts{eventType: "cpu", hasMetadata: true, eventCounts: map[string]int{"cpu": 10, "wall": 0}, topThreads: 5, topMethods: 10, stacksByEvent: stacksByEvent})
+	out := captureOut(func(w io.Writer) {
+		cmdInfo(w, cpuSF, infoOpts{eventType: "cpu", hasMetadata: true, eventCounts: map[string]int{"cpu": 10, "wall": 0}, topThreads: 5, topMethods: 10, stacksByEvent: stacksByEvent})
 	})
 
 	if strings.Contains(out, "=== CPU vs WALL ===") {
@@ -1146,8 +1094,8 @@ func TestCmdInfoCrossEventIdleFiltered(t *testing.T) {
 	}
 
 	filteredCpuSF := cpuSF.filterIdle()
-	out := captureOutput(func() {
-		cmdInfo(filteredCpuSF, infoOpts{
+	out := captureOut(func(w io.Writer) {
+		cmdInfo(w, filteredCpuSF, infoOpts{
 			eventType:     "cpu",
 			hasMetadata:   true,
 			eventCounts:   map[string]int{"cpu": 100, "wall": 100},
@@ -1187,8 +1135,8 @@ func TestCmdInfoCrossEvent(t *testing.T) {
 		"wall": wallSF,
 	}
 
-	out := captureOutput(func() {
-		cmdInfo(cpuSF, infoOpts{eventType: "cpu", hasMetadata: true, eventCounts: map[string]int{"cpu": 100, "wall": 100}, topThreads: 10, topMethods: 10, stacksByEvent: stacksByEvent})
+	out := captureOut(func(w io.Writer) {
+		cmdInfo(w, cpuSF, infoOpts{eventType: "cpu", hasMetadata: true, eventCounts: map[string]int{"cpu": 100, "wall": 100}, topThreads: 10, topMethods: 10, stacksByEvent: stacksByEvent})
 	})
 
 	if !strings.Contains(out, "=== CPU vs WALL ===") {
@@ -1219,8 +1167,8 @@ func TestCmdInfoCrossEventWallOnlyGroup(t *testing.T) {
 		"wall": wallSF,
 	}
 
-	out := captureOutput(func() {
-		cmdInfo(cpuSF, infoOpts{eventType: "cpu", hasMetadata: true, eventCounts: map[string]int{"cpu": 100, "wall": 100}, topThreads: 10, topMethods: 10, stacksByEvent: stacksByEvent})
+	out := captureOut(func(w io.Writer) {
+		cmdInfo(w, cpuSF, infoOpts{eventType: "cpu", hasMetadata: true, eventCounts: map[string]int{"cpu": 100, "wall": 100}, topThreads: 10, topMethods: 10, stacksByEvent: stacksByEvent})
 	})
 
 	// "io" group exists only in wall, should still appear with 0.0% CPU
@@ -1237,8 +1185,8 @@ func TestCmdInfoCrossEventSkippedWithNil(t *testing.T) {
 		{frames: []string{"A.a"}, lines: []uint32{0}, count: 10, thread: "main"},
 	})
 
-	out := captureOutput(func() {
-		cmdInfo(sf, infoOpts{eventType: "cpu", hasMetadata: true, eventCounts: map[string]int{"cpu": 10}, topThreads: 5, topMethods: 10})
+	out := captureOut(func(w io.Writer) {
+		cmdInfo(w, sf, infoOpts{eventType: "cpu", hasMetadata: true, eventCounts: map[string]int{"cpu": 10}, topThreads: 5, topMethods: 10})
 	})
 
 	if strings.Contains(out, "=== CPU vs WALL ===") {
@@ -1254,8 +1202,8 @@ func TestCmdInfoCrossEventSkippedWithOnlyOneSide(t *testing.T) {
 		"cpu": cpuSF,
 	}
 
-	out := captureOutput(func() {
-		cmdInfo(cpuSF, infoOpts{eventType: "cpu", hasMetadata: true, eventCounts: map[string]int{"cpu": 10}, topThreads: 5, topMethods: 10, stacksByEvent: stacksByEvent})
+	out := captureOut(func(w io.Writer) {
+		cmdInfo(w, cpuSF, infoOpts{eventType: "cpu", hasMetadata: true, eventCounts: map[string]int{"cpu": 10}, topThreads: 5, topMethods: 10, stacksByEvent: stacksByEvent})
 	})
 
 	if strings.Contains(out, "=== CPU vs WALL ===") {
@@ -2040,8 +1988,8 @@ func TestCmdFilter(t *testing.T) {
 		{frames: []string{"X.x", "Y.y"}, lines: []uint32{0, 0}, count: 3, thread: ""},
 	})
 
-	out := captureOutput(func() {
-		cmdFilter(sf, "B.b", false)
+	out := captureOut(func(w io.Writer) {
+		cmdFilter(w, sf, "B.b", false)
 	})
 
 	lines := strings.Split(strings.TrimSpace(out), "\n")
@@ -2065,8 +2013,8 @@ func TestCmdFilterIncludeCallers(t *testing.T) {
 		{frames: []string{"A.a", "B.b", "C.c"}, lines: []uint32{0, 0, 0}, count: 10, thread: ""},
 	})
 
-	out := captureOutput(func() {
-		cmdFilter(sf, "B.b", true)
+	out := captureOut(func(w io.Writer) {
+		cmdFilter(w, sf, "B.b", true)
 	})
 
 	if !strings.Contains(out, "A.a;B.b;C.c") {
@@ -2083,8 +2031,8 @@ func TestCmdFilterNoMatch(t *testing.T) {
 		{frames: []string{"A.a", "B.b"}, lines: []uint32{0, 0}, count: 10, thread: "main"},
 	})
 
-	out := captureOutput(func() {
-		cmdFilter(sf, "Nonexistent", false)
+	out := captureOut(func(w io.Writer) {
+		cmdFilter(w, sf, "Nonexistent", false)
 	})
 
 	if !strings.Contains(out, "no stacks matching") {
@@ -2099,8 +2047,8 @@ func TestCmdThreads(t *testing.T) {
 		{frames: []string{"C.c"}, lines: []uint32{0}, count: 3, thread: ""},
 	})
 
-	out := captureOutput(func() {
-		cmdThreads(sf, 0, false)
+	out := captureOut(func(w io.Writer) {
+		cmdThreads(w, sf, 0, false)
 	})
 
 	if !strings.Contains(out, "THREAD") {
@@ -2124,8 +2072,8 @@ func TestCmdThreadsWithTop(t *testing.T) {
 		{frames: []string{"C.c"}, lines: []uint32{0}, count: 3, thread: "worker-2"},
 	})
 
-	out := captureOutput(func() {
-		cmdThreads(sf, 1, false)
+	out := captureOut(func(w io.Writer) {
+		cmdThreads(w, sf, 1, false)
 	})
 
 	if !strings.Contains(out, "main") {
@@ -2141,8 +2089,8 @@ func TestCmdThreadsNoThreadInfo(t *testing.T) {
 		{frames: []string{"A.a"}, lines: []uint32{0}, count: 10, thread: ""},
 	})
 
-	out := captureOutput(func() {
-		cmdThreads(sf, 0, false)
+	out := captureOut(func(w io.Writer) {
+		cmdThreads(w, sf, 0, false)
 	})
 
 	if !strings.Contains(out, "no thread info") {
@@ -2153,8 +2101,8 @@ func TestCmdThreadsNoThreadInfo(t *testing.T) {
 func TestCmdThreadsEmpty(t *testing.T) {
 	sf := makeStackFile(nil)
 
-	out := captureOutput(func() {
-		cmdThreads(sf, 0, false)
+	out := captureOut(func(w io.Writer) {
+		cmdThreads(w, sf, 0, false)
 	})
 
 	if strings.TrimSpace(out) != "" {
@@ -2171,14 +2119,12 @@ func TestCmdHotAssertBelowFails(t *testing.T) {
 	})
 
 	// A.a is 90%, threshold 50% → should fail
-	captureOutput(func() {
-		err := cmdHot(sf, 0, false, 50.0)
-		if err == nil {
-			t.Error("expected assert-below error")
-		} else if !strings.Contains(err.Error(), "ASSERT FAILED") {
-			t.Errorf("expected ASSERT FAILED, got %q", err.Error())
-		}
-	})
+	err := cmdHot(io.Discard, sf, 0, false, 50.0)
+	if err == nil {
+		t.Error("expected assert-below error")
+	} else if !strings.Contains(err.Error(), "ASSERT FAILED") {
+		t.Errorf("expected ASSERT FAILED, got %q", err.Error())
+	}
 }
 
 func TestCmdHotAssertBelowPasses(t *testing.T) {
@@ -2188,17 +2134,15 @@ func TestCmdHotAssertBelowPasses(t *testing.T) {
 	})
 
 	// Each is 50%, threshold 90% → should pass
-	captureOutput(func() {
-		err := cmdHot(sf, 0, false, 90.0)
-		if err != nil {
-			t.Errorf("unexpected error: %v", err)
-		}
-	})
+	err := cmdHot(io.Discard, sf, 0, false, 90.0)
+	if err != nil {
+		t.Errorf("unexpected error: %v", err)
+	}
 }
 
 func TestCmdHotEmpty(t *testing.T) {
 	sf := makeStackFile(nil)
-	err := cmdHot(sf, 0, false, 0)
+	err := cmdHot(io.Discard, sf, 0, false, 0)
 	if err != nil {
 		t.Errorf("unexpected error: %v", err)
 	}
@@ -2414,7 +2358,7 @@ func TestExtractZipTopLevelOnly(t *testing.T) {
 
 func TestWriteSkillNew(t *testing.T) {
 	dir := t.TempDir()
-	if err := writeSkill(dir, "claude", "test content", false, false); err != nil {
+	if err := writeSkill(io.Discard, dir, "claude", "test content", false, false); err != nil {
 		t.Fatalf("writeSkill: %v", err)
 	}
 
@@ -2428,17 +2372,17 @@ func TestWriteSkillNew(t *testing.T) {
 	}
 
 	// Refuses to overwrite without --force.
-	if err := writeSkill(dir, "claude", "overwrite", false, false); err == nil {
+	if err := writeSkill(io.Discard, dir, "claude", "overwrite", false, false); err == nil {
 		t.Fatal("expected error overwriting existing SKILL.md without force")
 	}
 }
 
 func TestWriteSkillForce(t *testing.T) {
 	dir := t.TempDir()
-	if err := writeSkill(dir, "claude", "original", false, false); err != nil {
+	if err := writeSkill(io.Discard, dir, "claude", "original", false, false); err != nil {
 		t.Fatalf("writeSkill original: %v", err)
 	}
-	if err := writeSkill(dir, "claude", "updated", true, false); err != nil {
+	if err := writeSkill(io.Discard, dir, "claude", "updated", true, false); err != nil {
 		t.Fatalf("writeSkill force: %v", err)
 	}
 
@@ -2454,7 +2398,7 @@ func TestWriteSkillForce(t *testing.T) {
 
 func TestWriteSkillCodexGlobal(t *testing.T) {
 	dir := t.TempDir()
-	if err := writeSkill(dir, "codex", "global codex", false, false); err != nil {
+	if err := writeSkill(io.Discard, dir, "codex", "global codex", false, false); err != nil {
 		t.Fatalf("writeSkill: %v", err)
 	}
 
@@ -2470,7 +2414,7 @@ func TestWriteSkillCodexGlobal(t *testing.T) {
 
 func TestWriteSkillCodexProject(t *testing.T) {
 	dir := t.TempDir()
-	if err := writeSkill(dir, "codex", "project codex", false, true); err != nil {
+	if err := writeSkill(io.Discard, dir, "codex", "project codex", false, true); err != nil {
 		t.Fatalf("writeSkill: %v", err)
 	}
 
@@ -2489,7 +2433,7 @@ func TestWriteSkillCodexHome(t *testing.T) {
 	t.Setenv("CODEX_HOME", codexHome)
 
 	baseDir := t.TempDir() // home dir, should be ignored for codex global
-	if err := writeSkill(baseDir, "codex", "codex home", false, false); err != nil {
+	if err := writeSkill(io.Discard, baseDir, "codex", "codex home", false, false); err != nil {
 		t.Fatalf("writeSkill: %v", err)
 	}
 
@@ -2510,8 +2454,8 @@ func TestCmdTreeNoMatch(t *testing.T) {
 		{frames: []string{"A.a", "B.b"}, lines: []uint32{0, 0}, count: 10, thread: "main"},
 	})
 
-	out := captureOutput(func() {
-		cmdTree(sf, "Nonexistent", 4, 1.0)
+	out := captureOut(func(w io.Writer) {
+		cmdTree(w, sf, "Nonexistent", 4, 1.0)
 	})
 
 	if !strings.Contains(out, "no stacks matching") {
@@ -2524,8 +2468,8 @@ func TestCmdCallersNoMatch(t *testing.T) {
 		{frames: []string{"A.a", "B.b"}, lines: []uint32{0, 0}, count: 10, thread: "main"},
 	})
 
-	out := captureOutput(func() {
-		cmdCallers(sf, "Nonexistent", 4, 1.0)
+	out := captureOut(func(w io.Writer) {
+		cmdCallers(w, sf, "Nonexistent", 4, 1.0)
 	})
 
 	if !strings.Contains(out, "no stacks matching") {
@@ -2536,8 +2480,8 @@ func TestCmdCallersNoMatch(t *testing.T) {
 func TestCmdTreeEmpty(t *testing.T) {
 	sf := makeStackFile(nil)
 
-	out := captureOutput(func() {
-		cmdTree(sf, "A.a", 4, 1.0)
+	out := captureOut(func(w io.Writer) {
+		cmdTree(w, sf, "A.a", 4, 1.0)
 	})
 
 	if !strings.Contains(out, "no samples") {
@@ -2548,8 +2492,8 @@ func TestCmdTreeEmpty(t *testing.T) {
 func TestCmdCallersEmpty(t *testing.T) {
 	sf := makeStackFile(nil)
 
-	out := captureOutput(func() {
-		cmdCallers(sf, "A.a", 4, 1.0)
+	out := captureOut(func(w io.Writer) {
+		cmdCallers(w, sf, "A.a", 4, 1.0)
 	})
 
 	if !strings.Contains(out, "no samples") {
@@ -2563,8 +2507,8 @@ func TestPrintTreeMultipleMatches(t *testing.T) {
 		{frames: []string{"com.b.Bar.run"}, lines: []uint32{0}, count: 5, thread: "main"},
 	})
 
-	out := captureOutput(func() {
-		cmdTree(sf, "run", 4, 0.0)
+	out := captureOut(func(w io.Writer) {
+		cmdTree(w, sf, "run", 4, 0.0)
 	})
 
 	if !strings.Contains(out, "matched 2 methods") {
@@ -2577,8 +2521,8 @@ func TestPrintTreeMaxDepth(t *testing.T) {
 		{frames: []string{"A.a", "B.b", "C.c", "D.d", "E.e"}, lines: []uint32{0, 0, 0, 0, 0}, count: 10, thread: "main"},
 	})
 
-	out := captureOutput(func() {
-		cmdTree(sf, "A.a", 2, 0.0)
+	out := captureOut(func(w io.Writer) {
+		cmdTree(w, sf, "A.a", 2, 0.0)
 	})
 
 	if !strings.Contains(out, "A.a") {
@@ -2598,8 +2542,8 @@ func TestPrintTreeMinPct(t *testing.T) {
 		{frames: []string{"X.x"}, lines: []uint32{0}, count: 99, thread: "main"},
 	})
 
-	out := captureOutput(func() {
-		cmdTree(sf, "A.a", 4, 5.0) // A.a is 1% of 100, below 5% threshold
+	out := captureOut(func(w io.Writer) {
+		cmdTree(w, sf, "A.a", 4, 5.0) // A.a is 1% of 100, below 5% threshold
 	})
 
 	// Root A.a matches (so no "no stacks matching" error), but its 1% share is
@@ -2623,8 +2567,8 @@ func TestCmdDiffWithTop(t *testing.T) {
 		{frames: []string{"C.c"}, lines: []uint32{0}, count: 30, thread: "main"},
 	})
 
-	out := captureOutput(func() {
-		cmdDiff(before, after, 0.1, 1, false)
+	out := captureOut(func(w io.Writer) {
+		cmdDiff(w, before, after, 0.1, 1, false)
 	})
 
 	if !strings.Contains(out, "REGRESSION") {
@@ -2659,8 +2603,8 @@ func TestCmdDiffFQN(t *testing.T) {
 		{frames: []string{"com/example/B.process"}, lines: []uint32{0}, count: 30, thread: "main"},
 	})
 
-	out := captureOutput(func() {
-		cmdDiff(before, after, 0.1, 0, true)
+	out := captureOut(func(w io.Writer) {
+		cmdDiff(w, before, after, 0.1, 0, true)
 	})
 
 	if !strings.Contains(out, "com.example.A.doWork") {
@@ -2675,7 +2619,7 @@ func TestCmdLinesErrorNoLineInfo(t *testing.T) {
 		{frames: []string{"A.a", "B.b"}, lines: []uint32{0, 0}, count: 10, thread: "main"},
 	})
 
-	err := cmdLines(sf, "B.b", 0, false)
+	err := cmdLines(io.Discard, sf, "B.b", 0, false)
 	if err == nil {
 		t.Error("expected error for method with no line info")
 	} else if !strings.Contains(err.Error(), "no line info") {
@@ -2690,8 +2634,8 @@ func TestCmdLinesWithTop(t *testing.T) {
 		{frames: []string{"A.a"}, lines: []uint32{30}, count: 1, thread: "main"},
 	})
 
-	out := captureOutput(func() {
-		mustNoErr(t, cmdLines(sf, "A.a", 2, false))
+	out := captureOut(func(w io.Writer) {
+		mustNoErr(t, cmdLines(w, sf, "A.a", 2, false))
 	})
 
 	lines := strings.Split(strings.TrimSpace(out), "\n")
@@ -2913,8 +2857,8 @@ func TestCmdHotWithTop(t *testing.T) {
 		{frames: []string{"D.d"}, lines: []uint32{0}, count: 1, thread: "main"},
 	})
 
-	out := captureOutput(func() {
-		mustNoErr(t, cmdHot(sf, 2, false, 0))
+	out := captureOut(func(w io.Writer) {
+		mustNoErr(t, cmdHot(w, sf, 2, false, 0))
 	})
 
 	// Self-time section should have at most 2 entries
@@ -2938,8 +2882,8 @@ func TestCmdInfoNoThreads(t *testing.T) {
 		{frames: []string{"A.a", "B.b"}, lines: []uint32{0, 0}, count: 10, thread: ""},
 	})
 
-	out := captureOutput(func() {
-		cmdInfo(sf, infoOpts{eventType: "cpu", topThreads: 10, topMethods: 20})
+	out := captureOut(func(w io.Writer) {
+		cmdInfo(w, sf, infoOpts{eventType: "cpu", topThreads: 10, topMethods: 20})
 	})
 
 	// Should NOT have THREADS section since no thread info
@@ -2977,8 +2921,8 @@ func TestCmdDiffFiltersSmallNewGone(t *testing.T) {
 		{frames: []string{"C.c"}, lines: []uint32{0}, count: 1, thread: "main"}, // C.c=1% in after, absent in before → NEW
 	})
 
-	out := captureOutput(func() {
-		cmdDiff(before, after, 5.0, 0, false) // minDelta=5%: both new/gone are <5%, filtered
+	out := captureOut(func(w io.Writer) {
+		cmdDiff(w, before, after, 5.0, 0, false) // minDelta=5%: both new/gone are <5%, filtered
 	})
 
 	if !strings.Contains(out, "no significant changes") {
@@ -3055,8 +2999,8 @@ func TestCmdDiffTopAllCategories(t *testing.T) {
 		{frames: []string{"New2.n"}, lines: []uint32{0}, count: 10, thread: "main"},
 	})
 
-	out := captureOutput(func() {
-		cmdDiff(before, after, 0.1, 1, false) // top=1: only 1 per category
+	out := captureOut(func(w io.Writer) {
+		cmdDiff(w, before, after, 0.1, 1, false) // top=1: only 1 per category
 	})
 
 	if !strings.Contains(out, "REGRESSION") {
@@ -3079,9 +3023,9 @@ func TestPrintTreeSelfBelowMinPct(t *testing.T) {
 		{frames: []string{"A.a", "C.c"}, lines: []uint32{0, 0}, count: 99, thread: "main"},
 	})
 
-	out := captureOutput(func() {
+	out := captureOut(func(w io.Writer) {
 		// B.b self=1% is below minPct=5%, so self annotation should not show
-		cmdTree(sf, "A.a", 4, 0.1)
+		cmdTree(w, sf, "A.a", 4, 0.1)
 	})
 
 	if !strings.Contains(out, "A.a") {
@@ -3269,8 +3213,8 @@ func TestJFRInfoAutoSelectWall(t *testing.T) {
 		t.Errorf("expected auto-select to pick 'wall', got %q", eventType)
 	}
 
-	out := captureOutput(func() {
-		cmdInfo(sf, infoOpts{eventType: eventType, hasMetadata: true, eventCounts: eventCounts, topThreads: 10, topMethods: 20})
+	out := captureOut(func(w io.Writer) {
+		cmdInfo(w, sf, infoOpts{eventType: eventType, hasMetadata: true, eventCounts: eventCounts, topThreads: 10, topMethods: 20})
 	})
 	if !strings.Contains(out, "Event: wall") {
 		t.Errorf("expected 'Event: wall' in output, got:\n%s", out)
@@ -3295,8 +3239,8 @@ func TestJFRInfoAlsoAvailable(t *testing.T) {
 	}
 	eventCounts := parsed.eventCounts
 
-	out := captureOutput(func() {
-		cmdInfo(sf, infoOpts{eventType: "cpu", hasMetadata: true, eventCounts: eventCounts, topThreads: 10, topMethods: 20})
+	out := captureOut(func(w io.Writer) {
+		cmdInfo(w, sf, infoOpts{eventType: "cpu", hasMetadata: true, eventCounts: eventCounts, topThreads: 10, topMethods: 20})
 	})
 	if !strings.Contains(out, "Also available:") {
 		t.Errorf("expected 'Also available:' in output, got:\n%s", out)
@@ -3312,8 +3256,8 @@ func TestJFRHotCommand(t *testing.T) {
 		t.Fatal("expected >0 samples")
 	}
 
-	out := captureOutput(func() {
-		mustNoErr(t, cmdHot(sf, 10, false, 0))
+	out := captureOut(func(w io.Writer) {
+		mustNoErr(t, cmdHot(w, sf, 10, false, 0))
 	})
 	if !strings.Contains(out, "SELF") {
 		t.Errorf("expected 'SELF' in hot output, got:\n%s", out)
@@ -3329,8 +3273,8 @@ func TestJFRTreeCommand(t *testing.T) {
 		t.Fatalf("openInput: %v", err)
 	}
 
-	out := captureOutput(func() {
-		cmdTree(sf, "Workload", 4, 1.0)
+	out := captureOut(func(w io.Writer) {
+		cmdTree(w, sf, "Workload", 4, 1.0)
 	})
 	if !strings.Contains(out, "Workload") {
 		t.Errorf("expected 'Workload' in tree output, got:\n%s", out)
@@ -3343,8 +3287,8 @@ func TestJFRCallersCommand(t *testing.T) {
 		t.Fatalf("openInput: %v", err)
 	}
 
-	out := captureOutput(func() {
-		cmdCallers(sf, "computeStep", 4, 1.0)
+	out := captureOut(func(w io.Writer) {
+		cmdCallers(w, sf, "computeStep", 4, 1.0)
 	})
 	if !strings.Contains(out, "computeStep") {
 		t.Errorf("expected 'computeStep' in callers output, got:\n%s", out)
@@ -3374,7 +3318,7 @@ func TestJFRLinesCommand(t *testing.T) {
 	}
 
 	// Should not crash; may or may not find line info depending on profiler config
-	err = cmdLines(sf, "computeStep", 0, false)
+	err = cmdLines(io.Discard, sf, "computeStep", 0, false)
 	// err is acceptable (no line info) — we just verify it doesn't panic
 	_ = err
 }
@@ -3385,8 +3329,8 @@ func TestJFRCollapseCommand(t *testing.T) {
 		t.Fatalf("openInput: %v", err)
 	}
 
-	out := captureOutput(func() {
-		cmdCollapse(sf)
+	out := captureOut(func(w io.Writer) {
+		cmdCollapse(w, sf)
 	})
 	if len(out) == 0 {
 		t.Error("expected non-empty collapsed output")
@@ -3409,8 +3353,8 @@ func TestJFRCollapseCommand(t *testing.T) {
 }
 
 func TestJFREventsCommand(t *testing.T) {
-	out := captureOutput(func() {
-		err := cmdEvents(jfrFixture("multi.jfr"))
+	out := captureAppOut(func(io appIO) {
+		err := cmdEvents(io, jfrFixture("multi.jfr"))
 		if err != nil {
 			t.Fatalf("cmdEvents: %v", err)
 		}
@@ -3429,8 +3373,8 @@ func TestCmdTreeNoMethod(t *testing.T) {
 		{frames: []string{"A.main", "E.helper"}, lines: []uint32{0, 0}, count: 20, thread: "worker"},
 	})
 
-	out := captureOutput(func() {
-		cmdTree(sf, "", 4, 1.0) // empty method means show all from root
+	out := captureOut(func(w io.Writer) {
+		cmdTree(w, sf, "", 4, 1.0) // empty method means show all from root
 	})
 
 	// Should show tree starting from root
@@ -3463,8 +3407,8 @@ func TestCmdTreeNoMethodWithThreadFilter(t *testing.T) {
 	// Filter by thread first
 	filtered := sf.filterByThread("worker-1")
 
-	out := captureOutput(func() {
-		cmdTree(filtered, "", 5, 1.0)
+	out := captureOut(func(w io.Writer) {
+		cmdTree(w, filtered, "", 5, 1.0)
 	})
 
 	// Should show tree for worker-1 thread only
@@ -3487,8 +3431,8 @@ func TestCmdTreeNoMethodWithThreadFilter(t *testing.T) {
 func TestCmdTreeNoMethodEmpty(t *testing.T) {
 	sf := makeStackFile(nil)
 
-	out := captureOutput(func() {
-		cmdTree(sf, "", 4, 1.0)
+	out := captureOut(func(w io.Writer) {
+		cmdTree(w, sf, "", 4, 1.0)
 	})
 
 	if !strings.Contains(out, "no samples") {
@@ -3502,8 +3446,8 @@ func TestCmdTreeNoMethodMinPct(t *testing.T) {
 		{frames: []string{"A.main", "C.cold"}, lines: []uint32{0, 0}, count: 5, thread: "main"},
 	})
 
-	out := captureOutput(func() {
-		cmdTree(sf, "", 4, 10.0) // 10% threshold
+	out := captureOut(func(w io.Writer) {
+		cmdTree(w, sf, "", 4, 10.0) // 10% threshold
 	})
 
 	// A.main is 100%, B.hot is 95% - should show both
@@ -3525,8 +3469,8 @@ func TestCmdTreeNoMethodMaxDepth(t *testing.T) {
 		{frames: []string{"A.a", "B.b", "C.c", "D.d", "E.e"}, lines: []uint32{0, 0, 0, 0, 0}, count: 100, thread: "main"},
 	})
 
-	out := captureOutput(func() {
-		cmdTree(sf, "", 3, 0.0) // max depth 3
+	out := captureOut(func(w io.Writer) {
+		cmdTree(w, sf, "", 3, 0.0) // max depth 3
 	})
 
 	// Should show up to depth 3
@@ -3557,8 +3501,8 @@ func TestJFRTreeNoMethod(t *testing.T) {
 		t.Fatalf("openInput: %v", err)
 	}
 
-	out := captureOutput(func() {
-		cmdTree(sf, "", 4, 5.0)
+	out := captureOut(func(w io.Writer) {
+		cmdTree(w, sf, "", 4, 5.0)
 	})
 
 	// Should show root-level methods (Thread.run is the common root)
@@ -3581,8 +3525,8 @@ func TestJFRTreeNoMethodWithThreadFilter(t *testing.T) {
 	// Filter to cpu-worker thread
 	filtered := sf.filterByThread("cpu-worker")
 
-	out := captureOutput(func() {
-		cmdTree(filtered, "", 5, 1.0)
+	out := captureOut(func(w io.Writer) {
+		cmdTree(w, filtered, "", 5, 1.0)
 	})
 
 	// Should show thread-specific call tree
@@ -3604,8 +3548,8 @@ func TestCmdTraceBasicHotPath(t *testing.T) {
 		{frames: []string{"A.a", "B.b", "C.c"}, lines: []uint32{0, 0, 0}, count: 100, thread: "main"},
 	})
 
-	out := captureOutput(func() {
-		cmdTrace(sf, "A.a", 0.0, false)
+	out := captureOut(func(w io.Writer) {
+		cmdTrace(w, sf, "A.a", 0.0, false)
 	})
 
 	if !strings.Contains(out, "A.a") {
@@ -3634,8 +3578,8 @@ func TestCmdTraceBranching(t *testing.T) {
 		{frames: []string{"A.a", "C.c"}, lines: []uint32{0, 0}, count: 30, thread: "main"},
 	})
 
-	out := captureOutput(func() {
-		cmdTrace(sf, "A.a", 0.0, false)
+	out := captureOut(func(w io.Writer) {
+		cmdTrace(w, sf, "A.a", 0.0, false)
 	})
 
 	if !strings.Contains(out, "A.a") {
@@ -3663,8 +3607,8 @@ func TestCmdTraceBranchingMultipleSiblings(t *testing.T) {
 		{frames: []string{"A.a", "D.d"}, lines: []uint32{0, 0}, count: 20, thread: "main"},
 	})
 
-	out := captureOutput(func() {
-		cmdTrace(sf, "A.a", 0.0, false)
+	out := captureOut(func(w io.Writer) {
+		cmdTrace(w, sf, "A.a", 0.0, false)
 	})
 
 	if !strings.Contains(out, "+2 siblings") {
@@ -3683,8 +3627,8 @@ func TestCmdTraceDeepChain(t *testing.T) {
 		{frames: frames, lines: lines, count: 100, thread: "main"},
 	})
 
-	out := captureOutput(func() {
-		cmdTrace(sf, "A.a", 0.0, false)
+	out := captureOut(func(w io.Writer) {
+		cmdTrace(w, sf, "A.a", 0.0, false)
 	})
 
 	for _, f := range frames {
@@ -3704,8 +3648,8 @@ func TestCmdTraceSelfTimeAnnotation(t *testing.T) {
 		{frames: []string{"A.a", "B.b"}, lines: []uint32{0, 0}, count: 100, thread: "main"},
 	})
 
-	out := captureOutput(func() {
-		cmdTrace(sf, "A.a", 0.0, false)
+	out := captureOut(func(w io.Writer) {
+		cmdTrace(w, sf, "A.a", 0.0, false)
 	})
 
 	if !strings.Contains(out, "← self=") {
@@ -3723,8 +3667,8 @@ func TestCmdTraceMinPct(t *testing.T) {
 		{frames: []string{"A.a", "B.b"}, lines: []uint32{0, 0}, count: 99, thread: "main"},
 	})
 
-	out := captureOutput(func() {
-		cmdTrace(sf, "A.a", 5.0, false)
+	out := captureOut(func(w io.Writer) {
+		cmdTrace(w, sf, "A.a", 5.0, false)
 	})
 
 	if !strings.Contains(out, "A.a") {
@@ -3748,8 +3692,8 @@ func TestCmdTraceNoMatch(t *testing.T) {
 		{frames: []string{"A.a", "B.b"}, lines: []uint32{0, 0}, count: 10, thread: "main"},
 	})
 
-	out := captureOutput(func() {
-		cmdTrace(sf, "Nonexistent", 0.0, false)
+	out := captureOut(func(w io.Writer) {
+		cmdTrace(w, sf, "Nonexistent", 0.0, false)
 	})
 
 	if !strings.Contains(out, "no stacks matching") {
@@ -3760,8 +3704,8 @@ func TestCmdTraceNoMatch(t *testing.T) {
 func TestCmdTraceEmpty(t *testing.T) {
 	sf := makeStackFile(nil)
 
-	out := captureOutput(func() {
-		cmdTrace(sf, "A.a", 0.0, false)
+	out := captureOut(func(w io.Writer) {
+		cmdTrace(w, sf, "A.a", 0.0, false)
 	})
 
 	if !strings.Contains(out, "no samples") {
@@ -3776,8 +3720,8 @@ func TestCmdTraceMultipleMatches(t *testing.T) {
 		{frames: []string{"com.b.Bar.run", "Y.y"}, lines: []uint32{0, 0}, count: 40, thread: "main"},
 	})
 
-	out := captureOutput(func() {
-		cmdTrace(sf, "run", 0.0, false)
+	out := captureOut(func(w io.Writer) {
+		cmdTrace(w, sf, "run", 0.0, false)
 	})
 
 	if !strings.Contains(out, "matched 2 methods") {
@@ -3803,8 +3747,8 @@ func TestCmdTraceSingleFrameMethod(t *testing.T) {
 		{frames: []string{"A.a"}, lines: []uint32{0}, count: 100, thread: "main"},
 	})
 
-	out := captureOutput(func() {
-		cmdTrace(sf, "A.a", 0.0, false)
+	out := captureOut(func(w io.Writer) {
+		cmdTrace(w, sf, "A.a", 0.0, false)
 	})
 
 	lines := strings.Split(strings.TrimSpace(out), "\n")
@@ -3827,8 +3771,8 @@ func TestCmdTraceEqualChildren(t *testing.T) {
 		{frames: []string{"A.a", "B.b"}, lines: []uint32{0, 0}, count: 50, thread: "main"},
 	})
 
-	out := captureOutput(func() {
-		cmdTrace(sf, "A.a", 0.0, false)
+	out := captureOut(func(w io.Writer) {
+		cmdTrace(w, sf, "A.a", 0.0, false)
 	})
 
 	// B.b < Z.z lexicographically, so B.b should be chosen.
@@ -3851,8 +3795,8 @@ func TestCmdTraceMinPctZero(t *testing.T) {
 		{frames: []string{"X.x"}, lines: []uint32{0}, count: 999, thread: "main"},
 	})
 
-	out := captureOutput(func() {
-		cmdTrace(sf, "A.a", 0.0, false)
+	out := captureOut(func(w io.Writer) {
+		cmdTrace(w, sf, "A.a", 0.0, false)
 	})
 
 	// Even though A.a is 0.1%, min-pct=0 should show everything.
@@ -3873,8 +3817,8 @@ func TestCmdTraceMinPctHighCutsEarly(t *testing.T) {
 	})
 
 	// A.a=50%, B.b=50%, C.c=10%. With min-pct=20%, C.c is filtered.
-	out := captureOutput(func() {
-		cmdTrace(sf, "A.a", 20.0, false)
+	out := captureOut(func(w io.Writer) {
+		cmdTrace(w, sf, "A.a", 20.0, false)
 	})
 
 	if !strings.Contains(out, "A.a") {
@@ -3893,8 +3837,8 @@ func TestCmdTraceFQN(t *testing.T) {
 		{frames: []string{"com/example/App.process", "com/example/Worker.run"}, lines: []uint32{0, 0}, count: 100, thread: "main"},
 	})
 
-	out := captureOutput(func() {
-		cmdTrace(sf, "App.process", 0.0, true)
+	out := captureOut(func(w io.Writer) {
+		cmdTrace(w, sf, "App.process", 0.0, true)
 	})
 
 	if !strings.Contains(out, "com.example.App.process") {
@@ -3914,8 +3858,8 @@ func TestCmdTracePercentageCorrectness(t *testing.T) {
 	})
 	// totalSamples=100, A.a=50%, B.b=50%, C.c=30%
 
-	out := captureOutput(func() {
-		cmdTrace(sf, "A.a", 0.0, false)
+	out := captureOut(func(w io.Writer) {
+		cmdTrace(w, sf, "A.a", 0.0, false)
 	})
 
 	if !strings.Contains(out, "[50.0%] A.a") {
@@ -3935,8 +3879,8 @@ func TestCmdTraceSelfTimeOnlyOnLeaf(t *testing.T) {
 		{frames: []string{"A.a", "B.b", "C.c"}, lines: []uint32{0, 0, 0}, count: 100, thread: "main"},
 	})
 
-	out := captureOutput(func() {
-		cmdTrace(sf, "A.a", 0.0, false)
+	out := captureOut(func(w io.Writer) {
+		cmdTrace(w, sf, "A.a", 0.0, false)
 	})
 
 	lines := strings.Split(strings.TrimSpace(out), "\n")
@@ -3966,8 +3910,8 @@ func TestCmdTraceSelfTimeBelowMinPctHidden(t *testing.T) {
 	})
 	// B.b self=1%, A.a self=99%.
 
-	out := captureOutput(func() {
-		cmdTrace(sf, "A.a", 0.0, false)
+	out := captureOut(func(w io.Writer) {
+		cmdTrace(w, sf, "A.a", 0.0, false)
 	})
 
 	// B.b is 1% self. With min-pct=0 it still appears in the trace,
@@ -3978,8 +3922,8 @@ func TestCmdTraceSelfTimeBelowMinPctHidden(t *testing.T) {
 
 	// Now with high min-pct: trace A.a with min-pct=5. B.b is 1% so it's
 	// filtered out as a child. A.a itself is the leaf.
-	out2 := captureOutput(func() {
-		cmdTrace(sf, "A.a", 5.0, false)
+	out2 := captureOut(func(w io.Writer) {
+		cmdTrace(w, sf, "A.a", 5.0, false)
 	})
 
 	// A.a should be the leaf with self=99%.
@@ -3997,8 +3941,8 @@ func TestCmdTraceNoSiblingAnnotationWhenSingle(t *testing.T) {
 		{frames: []string{"A.a", "B.b", "C.c"}, lines: []uint32{0, 0, 0}, count: 100, thread: "main"},
 	})
 
-	out := captureOutput(func() {
-		cmdTrace(sf, "A.a", 0.0, false)
+	out := captureOut(func(w io.Writer) {
+		cmdTrace(w, sf, "A.a", 0.0, false)
 	})
 
 	if strings.Contains(out, "sibling") {
@@ -4016,8 +3960,8 @@ func TestCmdTraceSiblingsBelowMinPctNotCounted(t *testing.T) {
 	// totalSamples=100, B.b=90%, C.c=1%.
 	// With min-pct=5, C.c is below threshold → not counted as sibling.
 
-	out := captureOutput(func() {
-		cmdTrace(sf, "A.a", 5.0, false)
+	out := captureOut(func(w io.Writer) {
+		cmdTrace(w, sf, "A.a", 5.0, false)
 	})
 
 	if strings.Contains(out, "sibling") {
@@ -4032,8 +3976,8 @@ func TestCmdTraceMatchAtLeaf(t *testing.T) {
 		{frames: []string{"C.c", "B.b"}, lines: []uint32{0, 0}, count: 50, thread: "main"},
 	})
 
-	out := captureOutput(func() {
-		cmdTrace(sf, "B.b", 0.0, false)
+	out := captureOut(func(w io.Writer) {
+		cmdTrace(w, sf, "B.b", 0.0, false)
 	})
 
 	// B.b is the leaf in all stacks, so it should be a single-node trace.
@@ -4054,8 +3998,8 @@ func TestCmdTraceMultipleRootsWithDifferentDepths(t *testing.T) {
 		{frames: []string{"Y.y", "A.a", "D.d"}, lines: []uint32{0, 0, 0}, count: 40, thread: "main"},
 	})
 
-	out := captureOutput(func() {
-		cmdTrace(sf, "A.a", 0.0, false)
+	out := captureOut(func(w io.Writer) {
+		cmdTrace(w, sf, "A.a", 0.0, false)
 	})
 
 	if !strings.Contains(out, "A.a") {
@@ -4077,8 +4021,8 @@ func TestCmdTraceBranchingSiblingAnnotationFormat(t *testing.T) {
 		{frames: []string{"A.a", "C.c"}, lines: []uint32{0, 0}, count: 30, thread: "main"},
 	})
 
-	out := captureOutput(func() {
-		cmdTrace(sf, "A.a", 0.0, false)
+	out := captureOut(func(w io.Writer) {
+		cmdTrace(w, sf, "A.a", 0.0, false)
 	})
 
 	// The B.b line should contain exactly: (+1 sibling, next: 30.0% C.c)
@@ -4094,8 +4038,8 @@ func TestCmdTraceLeafSummary(t *testing.T) {
 		{frames: []string{"X.x"}, lines: []uint32{0}, count: 20, thread: "main"},
 	})
 
-	out := captureOutput(func() {
-		cmdTrace(sf, "A.a", 0.0, false)
+	out := captureOut(func(w io.Writer) {
+		cmdTrace(w, sf, "A.a", 0.0, false)
 	})
 
 	// C.c self=80/100=80.0%
@@ -4110,8 +4054,8 @@ func TestCmdTraceLeafSummaryMultipleRoots(t *testing.T) {
 		{frames: []string{"com.b.Bar.run", "Y.y"}, lines: []uint32{0, 0}, count: 40, thread: "main"},
 	})
 
-	out := captureOutput(func() {
-		cmdTrace(sf, "run", 0.0, false)
+	out := captureOut(func(w io.Writer) {
+		cmdTrace(w, sf, "run", 0.0, false)
 	})
 
 	if !strings.Contains(out, "Hottest leaf: X.x") {
@@ -4127,8 +4071,8 @@ func TestCmdTraceLeafSummaryMatchAtLeaf(t *testing.T) {
 		{frames: []string{"A.a"}, lines: []uint32{0}, count: 100, thread: "main"},
 	})
 
-	out := captureOutput(func() {
-		cmdTrace(sf, "A.a", 0.0, false)
+	out := captureOut(func(w io.Writer) {
+		cmdTrace(w, sf, "A.a", 0.0, false)
 	})
 
 	if !strings.Contains(out, "Hottest leaf: A.a (self=100.0%)") {
@@ -4146,8 +4090,8 @@ func TestCmdTraceLeafSummaryNoSelfTime(t *testing.T) {
 		{frames: []string{"X.x"}, lines: []uint32{0}, count: 90, thread: "main"},
 	})
 
-	out := captureOutput(func() {
-		cmdTrace(sf, "A.a", 6.0, false)
+	out := captureOut(func(w io.Writer) {
+		cmdTrace(w, sf, "A.a", 6.0, false)
 	})
 
 	if !strings.Contains(out, "Hottest leaf: B.b (self=0.0%)") {
@@ -4163,8 +4107,8 @@ func TestJFRTraceCommand(t *testing.T) {
 		t.Fatalf("openInput: %v", err)
 	}
 
-	out := captureOutput(func() {
-		cmdTrace(sf, "Workload", 1.0, false)
+	out := captureOut(func(w io.Writer) {
+		cmdTrace(w, sf, "Workload", 1.0, false)
 	})
 
 	// Should produce output with Workload methods.
@@ -4190,8 +4134,8 @@ func TestJFRTraceWithThreadFilter(t *testing.T) {
 
 	filtered := sf.filterByThread("cpu-worker")
 
-	out := captureOutput(func() {
-		cmdTrace(filtered, "Workload", 1.0, false)
+	out := captureOut(func(w io.Writer) {
+		cmdTrace(w, filtered, "Workload", 1.0, false)
 	})
 
 	if !strings.Contains(out, "Workload") {
@@ -4212,8 +4156,8 @@ func TestJFRTraceWallEvent(t *testing.T) {
 		t.Skip("wall.jfr has no wall samples")
 	}
 
-	out := captureOutput(func() {
-		cmdTrace(sf, "Workload", 0.5, false)
+	out := captureOut(func(w io.Writer) {
+		cmdTrace(w, sf, "Workload", 0.5, false)
 	})
 
 	// Wall event should have some Workload samples.
@@ -4237,11 +4181,11 @@ func TestJFRTraceMultiEventFile(t *testing.T) {
 		t.Fatalf("openInput wall: %v", err)
 	}
 
-	cpuOut := captureOutput(func() {
-		cmdTrace(cpuSF, "Workload", 0.5, false)
+	cpuOut := captureOut(func(w io.Writer) {
+		cmdTrace(w, cpuSF, "Workload", 0.5, false)
 	})
-	wallOut := captureOutput(func() {
-		cmdTrace(wallSF, "Workload", 0.5, false)
+	wallOut := captureOut(func(w io.Writer) {
+		cmdTrace(w, wallSF, "Workload", 0.5, false)
 	})
 
 	// Both should have output.
@@ -4298,7 +4242,7 @@ func TestCollapseRoundTrip(t *testing.T) {
 			}
 
 			// 2. Collapse to text
-			collapsed := captureOutput(func() { cmdCollapse(jfrSF) })
+			collapsed := captureOut(func(w io.Writer) { cmdCollapse(w, jfrSF) })
 
 			// 3. Parse collapsed text back
 			roundTripSF, err := parseCollapsed(strings.NewReader(collapsed))
@@ -4407,8 +4351,8 @@ func TestParsePerfCollapsed(t *testing.T) {
 	}
 
 	// Commands must work on perf data. Smoke-test hot and tree.
-	hotOut := captureOutput(func() {
-		mustNoErr(t, cmdHot(sf, 5, false, 0))
+	hotOut := captureOut(func(w io.Writer) {
+		mustNoErr(t, cmdHot(w, sf, 5, false, 0))
 	})
 	if !strings.Contains(hotOut, "SELF%") {
 		t.Errorf("hot output missing header, got:\n%s", hotOut)
@@ -4417,8 +4361,8 @@ func TestParsePerfCollapsed(t *testing.T) {
 		t.Errorf("hot output missing expected top method, got:\n%s", hotOut)
 	}
 
-	treeOut := captureOutput(func() {
-		cmdTree(sf, "chacha_permute", 4, 1.0)
+	treeOut := captureOut(func(w io.Writer) {
+		cmdTree(w, sf, "chacha_permute", 4, 1.0)
 	})
 	if !strings.Contains(treeOut, "chacha_permute") {
 		t.Errorf("tree output missing target method, got:\n%s", treeOut)
@@ -4597,8 +4541,8 @@ func TestCmdTreeHide(t *testing.T) {
 	re := regexp.MustCompile("Framework")
 	hidden := sf.hideFrames(re)
 
-	out := captureOutput(func() {
-		cmdTree(hidden, "", 4, 0.0)
+	out := captureOut(func(w io.Writer) {
+		cmdTree(w, hidden, "", 4, 0.0)
 	})
 
 	// Framework.wrap should be gone
@@ -4620,8 +4564,8 @@ func TestCmdTreeHideWithMethod(t *testing.T) {
 	re := regexp.MustCompile("Framework")
 	hidden := sf.hideFrames(re)
 
-	out := captureOutput(func() {
-		cmdTree(hidden, "B.process", 4, 0.0)
+	out := captureOut(func(w io.Writer) {
+		cmdTree(w, hidden, "B.process", 4, 0.0)
 	})
 
 	if strings.Contains(out, "Framework") {
@@ -4642,8 +4586,8 @@ func TestCmdTreeHideRemovesMethodTarget(t *testing.T) {
 	re := regexp.MustCompile("Target")
 	hidden := sf.hideFrames(re)
 
-	out := captureOutput(func() {
-		cmdTree(hidden, "Target.run", 4, 0.0)
+	out := captureOut(func(w io.Writer) {
+		cmdTree(w, hidden, "Target.run", 4, 0.0)
 	})
 
 	if !strings.Contains(out, "no stacks matching") {
@@ -4659,8 +4603,8 @@ func TestCmdTreeHideDepthBenefit(t *testing.T) {
 	})
 
 	// Without hide, depth=3 from root shows A.main→Framework.wrap→B.process but not C.work
-	outBefore := captureOutput(func() {
-		cmdTree(sf, "", 3, 0.0)
+	outBefore := captureOut(func(w io.Writer) {
+		cmdTree(w, sf, "", 3, 0.0)
 	})
 	if strings.Contains(outBefore, "C.work") {
 		t.Skip("C.work visible at depth=3 without hide; depth accounting changed")
@@ -4669,8 +4613,8 @@ func TestCmdTreeHideDepthBenefit(t *testing.T) {
 	// With hide, depth=3 should now reach C.work
 	re := regexp.MustCompile("Framework")
 	hidden := sf.hideFrames(re)
-	outAfter := captureOutput(func() {
-		cmdTree(hidden, "", 3, 0.0)
+	outAfter := captureOut(func(w io.Writer) {
+		cmdTree(w, hidden, "", 3, 0.0)
 	})
 	if !strings.Contains(outAfter, "C.work") {
 		t.Errorf("expected C.work reachable at depth=3 after hide, got:\n%s", outAfter)
@@ -4684,8 +4628,8 @@ func TestCmdTreeHideAllStacksFullyHidden(t *testing.T) {
 	re := regexp.MustCompile(".*")
 	hidden := sf.hideFrames(re)
 
-	out := captureOutput(func() {
-		cmdTree(hidden, "", 4, 0.0)
+	out := captureOut(func(w io.Writer) {
+		cmdTree(w, hidden, "", 4, 0.0)
 	})
 
 	// totalSamples > 0 but no stacks → "no stacks matching '(all)'"
@@ -4726,8 +4670,8 @@ func TestCmdTraceHide(t *testing.T) {
 	re := regexp.MustCompile("Wrap")
 	hidden := sf.hideFrames(re)
 
-	out := captureOutput(func() {
-		cmdTrace(hidden, "B.process", 0.0, false)
+	out := captureOut(func(w io.Writer) {
+		cmdTrace(w, hidden, "B.process", 0.0, false)
 	})
 
 	if strings.Contains(out, "Wrap") {
@@ -4745,8 +4689,8 @@ func TestCmdCallersHide(t *testing.T) {
 	re := regexp.MustCompile("Wrap")
 	hidden := sf.hideFrames(re)
 
-	out := captureOutput(func() {
-		cmdCallers(hidden, "C.work", 4, 0.0)
+	out := captureOut(func(w io.Writer) {
+		cmdCallers(w, hidden, "C.work", 4, 0.0)
 	})
 
 	if strings.Contains(out, "Wrap") {
@@ -4764,8 +4708,8 @@ func TestCmdTraceHideRemovesTarget(t *testing.T) {
 	re := regexp.MustCompile("Target")
 	hidden := sf.hideFrames(re)
 
-	out := captureOutput(func() {
-		cmdTrace(hidden, "Target.run", 0.0, false)
+	out := captureOut(func(w io.Writer) {
+		cmdTrace(w, hidden, "Target.run", 0.0, false)
 	})
 
 	if !strings.Contains(out, "no stacks matching") {
@@ -4781,8 +4725,8 @@ func TestNoMatchSuggestions(t *testing.T) {
 	})
 
 	// "Appp" (typo) fuzzy-matches "App" segment with edit distance 1.
-	out := captureOutput(func() {
-		cmdTree(sf, "Appp", 4, 0.0)
+	out := captureOut(func(w io.Writer) {
+		cmdTree(w, sf, "Appp", 4, 0.0)
 	})
 
 	if !strings.Contains(out, "no stacks matching") {
@@ -4802,8 +4746,8 @@ func TestNoMatchDollarHint(t *testing.T) {
 	})
 
 	// Pattern doesn't contain $, but profile has $ frames → hint about inner classes.
-	out := captureOutput(func() {
-		cmdTree(sf, "Nonexistent", 4, 0.0)
+	out := captureOut(func(w io.Writer) {
+		cmdTree(w, sf, "Nonexistent", 4, 0.0)
 	})
 
 	if !strings.Contains(out, "no stacks matching") {
@@ -4819,8 +4763,8 @@ func TestNoMatchDollarInPattern(t *testing.T) {
 		{frames: []string{"com/example/App.run"}, lines: []uint32{0}, count: 10},
 	})
 
-	out := captureOutput(func() {
-		cmdTree(sf, "Server$Handler", 4, 0.0)
+	out := captureOut(func(w io.Writer) {
+		cmdTree(w, sf, "Server$Handler", 4, 0.0)
 	})
 
 	if !strings.Contains(out, "no stacks matching") {
@@ -4836,8 +4780,8 @@ func TestFilterNoMatchMessage(t *testing.T) {
 		{frames: []string{"A.a", "B.b"}, lines: []uint32{0, 0}, count: 10},
 	})
 
-	out := captureOutput(func() {
-		cmdFilter(sf, "Nonexistent", false)
+	out := captureOut(func(w io.Writer) {
+		cmdFilter(w, sf, "Nonexistent", false)
 	})
 
 	if !strings.Contains(out, "no stacks matching") {
@@ -4850,8 +4794,8 @@ func TestNoMatchNoSuggestions(t *testing.T) {
 		{frames: []string{"A.a", "B.b"}, lines: []uint32{0, 0}, count: 10},
 	})
 
-	out := captureOutput(func() {
-		cmdTree(sf, "Zzzzzzz", 4, 0.0)
+	out := captureOut(func(w io.Writer) {
+		cmdTree(w, sf, "Zzzzzzz", 4, 0.0)
 	})
 
 	if !strings.Contains(out, "no stacks matching") {
@@ -4957,8 +4901,8 @@ func TestSlashPatternTree(t *testing.T) {
 		{frames: []string{"com/example/App.process", "com/example/Foo.bar"}, lines: []uint32{0, 0}, count: 10},
 	})
 
-	out := captureOutput(func() {
-		cmdTree(sf, "com/example/App.process", 4, 0.0)
+	out := captureOut(func(w io.Writer) {
+		cmdTree(w, sf, "com/example/App.process", 4, 0.0)
 	})
 
 	if !strings.Contains(out, "App.process") {
@@ -4975,8 +4919,8 @@ func TestSlashPatternSuggestions(t *testing.T) {
 	})
 
 	// FQN pattern with typo should get suggestions via full-name comparison.
-	out := captureOutput(func() {
-		cmdTree(sf, "com/example/Appp.process", 4, 0.0)
+	out := captureOut(func(w io.Writer) {
+		cmdTree(w, sf, "com/example/Appp.process", 4, 0.0)
 	})
 
 	if !strings.Contains(out, "no stacks matching") {
@@ -5054,8 +4998,8 @@ func TestTimelineNoMatchMethod(t *testing.T) {
 		},
 	}
 
-	out := captureOutput(func() {
-		mustNoErr(t, cmdTimeline(parsed, timelineOpts{eventType: "cpu", buckets: 5, method: "Nonexistent", topMethod: true}))
+	out := captureAppOut(func(io appIO) {
+		mustNoErr(t, cmdTimeline(io, parsed, timelineOpts{eventType: "cpu", buckets: 5, method: "Nonexistent", topMethod: true}))
 	})
 
 	if !strings.Contains(out, "no stacks matching") {
@@ -5082,9 +5026,9 @@ func TestTimelineNoMatchAfterThreadFilter(t *testing.T) {
 		},
 	}
 
-	out := captureOutput(func() {
+	out := captureAppOut(func(io appIO) {
 		// Filter to "http" thread, search for "Worker" — should not suggest Worker.
-		mustNoErr(t, cmdTimeline(parsed, timelineOpts{eventType: "cpu", buckets: 5, method: "Worker", topMethod: true, thread: "http"}))
+		mustNoErr(t, cmdTimeline(io, parsed, timelineOpts{eventType: "cpu", buckets: 5, method: "Worker", topMethod: true, thread: "http"}))
 	})
 
 	if !strings.Contains(out, "no stacks matching") {
@@ -5097,9 +5041,9 @@ func TestTimelineNoMatchAfterThreadFilter(t *testing.T) {
 	}
 
 	// Positive case: typo on a method that IS in the filtered view should suggest it.
-	out2 := captureOutput(func() {
+	out2 := captureAppOut(func(io appIO) {
 		// Filter to "http" thread, search for "Htpp" (typo) — should suggest Http methods.
-		mustNoErr(t, cmdTimeline(parsed, timelineOpts{eventType: "cpu", buckets: 5, method: "Htpp", topMethod: true, thread: "http"}))
+		mustNoErr(t, cmdTimeline(io, parsed, timelineOpts{eventType: "cpu", buckets: 5, method: "Htpp", topMethod: true, thread: "http"}))
 	})
 	if !strings.Contains(out2, "similar:") {
 		t.Errorf("expected suggestions from filtered events for typo 'Htpp', got:\n%s", out2)
@@ -5113,8 +5057,8 @@ func TestCmdLinesEmpty(t *testing.T) {
 	sf := makeStackFile(nil)
 
 	var err error
-	out := captureOutput(func() {
-		err = cmdLines(sf, "A.a", 0, false)
+	out := captureOut(func(w io.Writer) {
+		err = cmdLines(w, sf, "A.a", 0, false)
 	})
 
 	if err != nil {
@@ -5128,8 +5072,8 @@ func TestCmdLinesEmpty(t *testing.T) {
 func TestCmdFilterEmpty(t *testing.T) {
 	sf := makeStackFile(nil)
 
-	out := captureOutput(func() {
-		cmdFilter(sf, "A.a", false)
+	out := captureOut(func(w io.Writer) {
+		cmdFilter(w, sf, "A.a", false)
 	})
 
 	if !strings.Contains(out, "no samples") {
@@ -5204,7 +5148,7 @@ func TestUpdateInstalledSkillsNoSkills(t *testing.T) {
 	defer os.Setenv("HOME", origHome)
 
 	// Should not panic or error when no skills exist
-	updateInstalledSkills("/nonexistent/ap-query")
+	updateInstalledSkills(discardIO(), "/nonexistent/ap-query")
 }
 
 func TestUpdateInstalledSkillsStaleAsprofFallsBack(t *testing.T) {
@@ -5245,7 +5189,7 @@ func TestUpdateInstalledSkillsStaleAsprofFallsBack(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	updateInstalledSkills(fakeExec)
+	updateInstalledSkills(discardIO(), fakeExec)
 
 	// Verify the fake binary was called with the fallback path, not the stale one.
 	data, err := os.ReadFile(argsFile)
@@ -5332,7 +5276,7 @@ func TestScanChunkHeaders(t *testing.T) {
 	if err != nil {
 		t.Fatalf("readJFRBytes: %v", err)
 	}
-	origin, span, err := scanChunkHeaders(buf)
+	origin, span, err := scanChunkHeaders(buf, nil)
 	if err != nil {
 		t.Fatalf("scanChunkHeaders: %v", err)
 	}
@@ -5354,7 +5298,7 @@ func TestScanChunkHeadersMultiChunk(t *testing.T) {
 	if err != nil {
 		t.Fatalf("readJFRBytes: %v", err)
 	}
-	origin, span, err := scanChunkHeaders(buf)
+	origin, span, err := scanChunkHeaders(buf, nil)
 	if err != nil {
 		t.Fatalf("scanChunkHeaders: %v", err)
 	}
@@ -5373,12 +5317,12 @@ func TestScanChunkHeadersMultiChunk(t *testing.T) {
 
 func TestScanChunkHeadersCorrupt(t *testing.T) {
 	// Buffer with no valid header.
-	_, _, err := scanChunkHeaders([]byte{0, 0, 0, 0})
+	_, _, err := scanChunkHeaders([]byte{0, 0, 0, 0}, nil)
 	if err == nil {
 		t.Error("expected error for corrupt buffer")
 	}
 	// Empty buffer.
-	_, _, err = scanChunkHeaders(nil)
+	_, _, err = scanChunkHeaders(nil, nil)
 	if err == nil {
 		t.Error("expected error for empty buffer")
 	}
@@ -5481,8 +5425,8 @@ func TestCmdTimeline(t *testing.T) {
 	if err != nil {
 		t.Fatalf("parseJFRData: %v", err)
 	}
-	out := captureOutput(func() {
-		mustNoErr(t, cmdTimeline(parsed, timelineOpts{eventType: "cpu", buckets: 5}))
+	out := captureAppOut(func(io appIO) {
+		mustNoErr(t, cmdTimeline(io, parsed, timelineOpts{eventType: "cpu", buckets: 5}))
 	})
 	if !strings.Contains(out, "Duration:") {
 		t.Error("expected Duration in header")
@@ -5517,8 +5461,8 @@ func TestCmdTimelineMethod(t *testing.T) {
 	if err != nil {
 		t.Fatalf("parseJFRData: %v", err)
 	}
-	out := captureOutput(func() {
-		mustNoErr(t, cmdTimeline(parsed, timelineOpts{eventType: "cpu", buckets: 5, method: "Workload"}))
+	out := captureAppOut(func(io appIO) {
+		mustNoErr(t, cmdTimeline(io, parsed, timelineOpts{eventType: "cpu", buckets: 5, method: "Workload"}))
 	})
 	if !strings.Contains(out, "Matched:") {
 		t.Errorf("expected 'Matched:' in header with --method, got %q", out)
@@ -5532,8 +5476,8 @@ func TestCmdTimelineTopMethod(t *testing.T) {
 	if err != nil {
 		t.Fatalf("parseJFRData: %v", err)
 	}
-	out := captureOutput(func() {
-		mustNoErr(t, cmdTimeline(parsed, timelineOpts{eventType: "cpu", buckets: 5, topMethod: true}))
+	out := captureAppOut(func(io appIO) {
+		mustNoErr(t, cmdTimeline(io, parsed, timelineOpts{eventType: "cpu", buckets: 5, topMethod: true}))
 	})
 	if !strings.Contains(out, "Hot Method (self)") {
 		t.Error("expected 'Hot Method (self)' column header")
@@ -5561,8 +5505,8 @@ func TestCmdTimelineTopMethodAggregatesLeafSelfCounts(t *testing.T) {
 		},
 		spanNanos: 1_000_000_000,
 	}
-	out := captureOutput(func() {
-		mustNoErr(t, cmdTimeline(parsed, timelineOpts{eventType: "cpu", buckets: 1, topMethod: true}))
+	out := captureAppOut(func(io appIO) {
+		mustNoErr(t, cmdTimeline(io, parsed, timelineOpts{eventType: "cpu", buckets: 1, topMethod: true}))
 	})
 
 	// X=6, Y=8, total=14 => Y is top at 57%.
@@ -5587,8 +5531,8 @@ func TestCmdTimelineHide(t *testing.T) {
 		spanNanos: 1_000_000_000,
 	}
 	hide := regexp.MustCompile("^X$")
-	out := captureOutput(func() {
-		mustNoErr(t, cmdTimeline(parsed, timelineOpts{eventType: "cpu", buckets: 1, topMethod: true, hide: hide}))
+	out := captureAppOut(func(io appIO) {
+		mustNoErr(t, cmdTimeline(io, parsed, timelineOpts{eventType: "cpu", buckets: 1, topMethod: true, hide: hide}))
 	})
 
 	// Hide must not mutate parsed.timedEvents in place.
@@ -5614,8 +5558,8 @@ func TestCmdTimelineZeroSpan(t *testing.T) {
 		},
 		spanNanos: 0,
 	}
-	out := captureOutput(func() {
-		mustNoErr(t, cmdTimeline(parsed, timelineOpts{eventType: "cpu"}))
+	out := captureAppOut(func(io appIO) {
+		mustNoErr(t, cmdTimeline(io, parsed, timelineOpts{eventType: "cpu"}))
 	})
 	if !strings.Contains(out, "Buckets: 1") {
 		t.Errorf("expected 1 bucket for zero-span, got %q", out)
@@ -5645,8 +5589,8 @@ func TestCmdTimelineResolution(t *testing.T) {
 	if err != nil {
 		t.Fatalf("parseJFRData: %v", err)
 	}
-	out := captureOutput(func() {
-		mustNoErr(t, cmdTimeline(parsed, timelineOpts{eventType: "cpu", resolution: "1s"}))
+	out := captureAppOut(func(io appIO) {
+		mustNoErr(t, cmdTimeline(io, parsed, timelineOpts{eventType: "cpu", resolution: "1s"}))
 	})
 	if !strings.Contains(out, "1.0s each") {
 		t.Errorf("expected '1.0s each' in header, got %q", out)
@@ -5661,8 +5605,8 @@ func TestCmdTimelineFromTo(t *testing.T) {
 	if err != nil {
 		t.Fatalf("parseJFRData: %v", err)
 	}
-	out := captureOutput(func() {
-		mustNoErr(t, cmdTimeline(parsed, timelineOpts{
+	out := captureAppOut(func(io appIO) {
+		mustNoErr(t, cmdTimeline(io, parsed, timelineOpts{
 			eventType: "cpu",
 			buckets:   5,
 			window:    &durationWindow{fromNanos: 1_000_000_000, toNanos: 3_000_000_000},
@@ -5689,8 +5633,8 @@ func TestCmdTimelineFromOnly(t *testing.T) {
 	if err != nil {
 		t.Fatalf("parseJFRData: %v", err)
 	}
-	out := captureOutput(func() {
-		mustNoErr(t, cmdTimeline(parsed, timelineOpts{
+	out := captureAppOut(func(io appIO) {
+		mustNoErr(t, cmdTimeline(io, parsed, timelineOpts{
 			eventType: "cpu",
 			buckets:   5,
 			window:    &durationWindow{fromNanos: 1_000_000_000, toNanos: -1},
@@ -5859,48 +5803,25 @@ func TestTimelineRejectsNonJFR(t *testing.T) {
 	}
 }
 
+type failOnReadReader struct{ t *testing.T }
+
+func (r failOnReadReader) Read([]byte) (int, error) {
+	r.t.Error("timeline unexpectedly read from stdin")
+	return 0, io.EOF
+}
+
 func TestTimelineRejectsStdinWithoutReading(t *testing.T) {
-	r, w, err := os.Pipe()
-	if err != nil {
-		t.Fatalf("os.Pipe: %v", err)
+	var stdout, stderr bytes.Buffer
+	exitCode := runCLI([]string{"timeline", "-"}, appIO{
+		in:  failOnReadReader{t: t},
+		out: &stdout,
+		err: &stderr,
+	})
+	if exitCode == 0 {
+		t.Fatalf("exit code = 0, want non-zero; stderr=%q", stderr.String())
 	}
-	defer r.Close()
-	defer w.Close()
-
-	cmdArgs := []string{"-test.run=TestHelperProcessMain", "--", "timeline", "-"}
-	cmd := exec.Command(os.Args[0], cmdArgs...)
-	cmd.Env = append(os.Environ(), "GO_WANT_HELPER_PROCESS=1")
-	cmd.Stdin = r
-	var stderr bytes.Buffer
-	cmd.Stderr = &stderr
-
-	if err := cmd.Start(); err != nil {
-		t.Fatalf("start helper process: %v", err)
-	}
-	done := make(chan error, 1)
-	go func() {
-		done <- cmd.Wait()
-	}()
-
-	select {
-	case err := <-done:
-		exitCode := 0
-		if err != nil {
-			if ee, ok := err.(*exec.ExitError); ok {
-				exitCode = ee.ExitCode()
-			} else {
-				t.Fatalf("wait helper process: %v", err)
-			}
-		}
-		if exitCode == 0 {
-			t.Fatalf("exit code = 0, want non-zero; stderr=%q", stderr.String())
-		}
-		if !strings.Contains(stderr.String(), "timeline requires a JFR file") {
-			t.Fatalf("expected timeline-only validation error, got %q", stderr.String())
-		}
-	case <-time.After(2 * time.Second):
-		_ = cmd.Process.Kill()
-		t.Fatal("timeline with stdin blocked; expected immediate rejection")
+	if !strings.Contains(stderr.String(), "timeline requires a JFR file") {
+		t.Fatalf("expected timeline-only validation error, got %q", stderr.String())
 	}
 }
 
@@ -5953,33 +5874,6 @@ func TestFromToCollapsedWarning(t *testing.T) {
 	}
 }
 
-func TestBoundedFallbackWarning(t *testing.T) {
-	// Test the 10M threshold logic directly.
-	timedByEvent := map[string][]timedEvent{
-		"cpu":  make([]timedEvent, 6_000_000),
-		"wall": make([]timedEvent, 5_000_000),
-	}
-	total := 0
-	for _, events := range timedByEvent {
-		total += len(events)
-	}
-	if total <= 10_000_000 {
-		t.Errorf("expected total > 10M, got %d", total)
-	}
-	// Verify the warning would fire.
-	stderr := captureStderr(func() {
-		if total > 10_000_000 {
-			fmt.Fprintf(os.Stderr, "warning: %d events collected; consider using --from/--to to narrow the time window\n", total)
-		}
-	})
-	if !strings.Contains(stderr, "warning:") {
-		t.Errorf("expected warning for >10M events, got %q", stderr)
-	}
-	if !strings.Contains(stderr, "11000000") {
-		t.Errorf("expected event count in warning, got %q", stderr)
-	}
-}
-
 func TestTimedCollectionGatedByEventType(t *testing.T) {
 	// multi.jfr has cpu, wall, alloc, and lock events.
 	// When requesting only cpu, the other types must not appear in timedByEvent.
@@ -6007,8 +5901,8 @@ func TestTimelineFromBeyondSpanClampsToZero(t *testing.T) {
 		},
 		spanNanos: 5_000_000_000,
 	}
-	out := captureOutput(func() {
-		mustNoErr(t, cmdTimeline(parsed, timelineOpts{
+	out := captureAppOut(func(io appIO) {
+		mustNoErr(t, cmdTimeline(io, parsed, timelineOpts{
 			eventType: "cpu",
 			window:    &durationWindow{fromNanos: 100_000_000_000, toNanos: -1},
 		}))
@@ -6038,8 +5932,8 @@ func TestTimelineFromToBothBeyondSpan(t *testing.T) {
 	if toNanos > parsed.spanNanos {
 		toNanos = parsed.spanNanos
 	}
-	out := captureOutput(func() {
-		mustNoErr(t, cmdTimeline(parsed, timelineOpts{
+	out := captureAppOut(func(io appIO) {
+		mustNoErr(t, cmdTimeline(io, parsed, timelineOpts{
 			eventType: "cpu",
 			window:    &durationWindow{fromNanos: fromNanos, toNanos: toNanos},
 		}))
@@ -6065,8 +5959,8 @@ func TestCmdTimelineSubSecondResolutionLabels(t *testing.T) {
 		spanNanos: 300_000_000_000,
 	}
 
-	out := captureOutput(func() {
-		mustNoErr(t, cmdTimeline(parsed, timelineOpts{
+	out := captureAppOut(func(io appIO) {
+		mustNoErr(t, cmdTimeline(io, parsed, timelineOpts{
 			eventType:  "cpu",
 			resolution: "1ms",
 			window:     &durationWindow{fromNanos: 284_000_000_000, toNanos: 284_003_000_000},
@@ -6188,26 +6082,25 @@ func TestWarnLargeCountPerCall(t *testing.T) {
 	path := jfrFixture("cpu.jfr")
 
 	// Without warnLargeCount, no warning even on repeated calls.
-	stderr := captureStream(&os.Stderr, func() {
-		parseJFRData(path, allEventTypes(), parseOpts{collectTimestamps: true})
-	})
-	if strings.Contains(stderr, "events collected") {
+	var errBuf bytes.Buffer
+	parseJFRData(path, allEventTypes(), parseOpts{collectTimestamps: true, errOut: &errBuf})
+	if strings.Contains(errBuf.String(), "events collected") {
 		t.Error("warning should not appear when warnLargeCount is false")
 	}
 
 	// With warnLargeCount (fixture is small so warning won't fire based on count).
-	stderr = captureStream(&os.Stderr, func() {
-		parseJFRData(path, allEventTypes(), parseOpts{collectTimestamps: true, warnLargeCount: true})
-	})
-	// Small fixture: no warning expected either way.
-	_ = stderr
+	errBuf.Reset()
+	parseJFRData(path, allEventTypes(), parseOpts{collectTimestamps: true, warnLargeCount: true, errOut: &errBuf})
+	if strings.Contains(errBuf.String(), "events collected") {
+		t.Error("warning should not appear for small fixture")
+	}
 }
 
 // TestCmdEventsColumnLabelAndTotal — events SAMPLES header and total row (Item 5)
 
 func TestCmdEventsColumnLabelAndTotal(t *testing.T) {
-	out := captureOutput(func() {
-		err := cmdEvents(jfrFixture("multi.jfr"))
+	out := captureAppOut(func(io appIO) {
+		err := cmdEvents(io, jfrFixture("multi.jfr"))
 		if err != nil {
 			t.Fatalf("cmdEvents: %v", err)
 		}
@@ -6257,8 +6150,8 @@ func TestCmdThreadsGroup(t *testing.T) {
 		{frames: []string{"D.d"}, lines: []uint32{0}, count: 3, thread: "main"},
 	})
 
-	out := captureOutput(func() {
-		cmdThreads(sf, 0, true)
+	out := captureOut(func(w io.Writer) {
+		cmdThreads(w, sf, 0, true)
 	})
 
 	if !strings.Contains(out, "GROUP") {
@@ -6285,8 +6178,8 @@ func TestCmdThreadsGroupWithTop(t *testing.T) {
 		{frames: []string{"E.e"}, lines: []uint32{0}, count: 1, thread: "main"},
 	})
 
-	out := captureOutput(func() {
-		cmdThreads(sf, 2, true)
+	out := captureOut(func(w io.Writer) {
+		cmdThreads(w, sf, 2, true)
 	})
 
 	lines := strings.Split(strings.TrimSpace(out), "\n")
@@ -6303,8 +6196,8 @@ func TestCmdThreadsGroupNoThreadBottom(t *testing.T) {
 		{frames: []string{"C.c"}, lines: []uint32{0}, count: 3, thread: ""},
 	})
 
-	out := captureOutput(func() {
-		cmdThreads(sf, 0, true)
+	out := captureOut(func(w io.Writer) {
+		cmdThreads(w, sf, 0, true)
 	})
 
 	if !strings.Contains(out, "(no thread info)") {
@@ -6334,8 +6227,8 @@ func TestCmdThreadsGroupFalse(t *testing.T) {
 		{frames: []string{"B.b"}, lines: []uint32{0}, count: 5, thread: "pool-1-thread-2"},
 	})
 
-	out := captureOutput(func() {
-		cmdThreads(sf, 0, false)
+	out := captureOut(func(w io.Writer) {
+		cmdThreads(w, sf, 0, false)
 	})
 
 	if !strings.Contains(out, "THREAD") {
@@ -6489,8 +6382,8 @@ func TestCmdTimelineTop(t *testing.T) {
 	if err != nil {
 		t.Fatalf("parseJFRData: %v", err)
 	}
-	out := captureOutput(func() {
-		mustNoErr(t, cmdTimeline(parsed, timelineOpts{eventType: "cpu", buckets: 10, topN: 3}))
+	out := captureAppOut(func(io appIO) {
+		mustNoErr(t, cmdTimeline(io, parsed, timelineOpts{eventType: "cpu", buckets: 10, topN: 3}))
 	})
 	if !strings.Contains(out, "Top: 3") {
 		t.Errorf("expected 'Top: 3' in header, got:\n%s", out)
@@ -6529,8 +6422,8 @@ func TestCmdTimelineTopExceedsBuckets(t *testing.T) {
 		t.Fatalf("parseJFRData: %v", err)
 	}
 	// --top 100 with only 5 buckets: should show all non-empty buckets.
-	out := captureOutput(func() {
-		mustNoErr(t, cmdTimeline(parsed, timelineOpts{eventType: "cpu", buckets: 5, topN: 100}))
+	out := captureAppOut(func(io appIO) {
+		mustNoErr(t, cmdTimeline(io, parsed, timelineOpts{eventType: "cpu", buckets: 5, topN: 100}))
 	})
 	lines := strings.Split(strings.TrimSpace(out), "\n")
 	dataLines := 0
@@ -6555,8 +6448,8 @@ func TestCmdTimelinePct(t *testing.T) {
 	if err != nil {
 		t.Fatalf("parseJFRData: %v", err)
 	}
-	out := captureOutput(func() {
-		mustNoErr(t, cmdTimeline(parsed, timelineOpts{eventType: "cpu", buckets: 5, method: "Workload", pct: true}))
+	out := captureAppOut(func(io appIO) {
+		mustNoErr(t, cmdTimeline(io, parsed, timelineOpts{eventType: "cpu", buckets: 5, method: "Workload", pct: true}))
 	})
 	if !strings.Contains(out, "Pct") {
 		t.Errorf("expected 'Pct' column header, got:\n%s", out)
@@ -6589,8 +6482,8 @@ func TestCmdTimelinePctEmptyBucket(t *testing.T) {
 		spanNanos: 3_000_000_000,
 	}
 	// Bucket 0: 100% Workload; Bucket 1: 0% Workload (has Other); Bucket 2: completely empty (0/0 -> 0.0%).
-	out := captureOutput(func() {
-		if err := cmdTimeline(parsed, timelineOpts{eventType: "cpu", buckets: 3, method: "Workload", pct: true}); err != nil {
+	out := captureAppOut(func(io appIO) {
+		if err := cmdTimeline(io, parsed, timelineOpts{eventType: "cpu", buckets: 3, method: "Workload", pct: true}); err != nil {
 			t.Fatalf("cmdTimeline: %v", err)
 		}
 	})
@@ -6632,8 +6525,8 @@ func TestCmdTimelineTopWithPct(t *testing.T) {
 	if err != nil {
 		t.Fatalf("parseJFRData: %v", err)
 	}
-	out := captureOutput(func() {
-		mustNoErr(t, cmdTimeline(parsed, timelineOpts{eventType: "cpu", buckets: 10, method: "Workload", topN: 3, pct: true}))
+	out := captureAppOut(func(io appIO) {
+		mustNoErr(t, cmdTimeline(io, parsed, timelineOpts{eventType: "cpu", buckets: 10, method: "Workload", topN: 3, pct: true}))
 	})
 	if !strings.Contains(out, "Top: 3") {
 		t.Errorf("expected 'Top: 3' in header, got:\n%s", out)
@@ -6696,8 +6589,8 @@ func TestCmdTimelineCompare(t *testing.T) {
 	if err != nil {
 		t.Fatalf("parseJFRData: %v", err)
 	}
-	out := captureOutput(func() {
-		if err := cmdTimelineCompare(parsed, timelineCompareOpts{leftEvent: "cpu", rightEvent: "wall", buckets: 8, thread: "worker"}); err != nil {
+	out := captureAppOut(func(io appIO) {
+		if err := cmdTimelineCompare(io, parsed, timelineCompareOpts{leftEvent: "cpu", rightEvent: "wall", buckets: 8, thread: "worker"}); err != nil {
 			t.Fatalf("cmdTimelineCompare: %v", err)
 		}
 	})
@@ -6721,8 +6614,8 @@ func TestCmdTimelineCompareRatioNA(t *testing.T) {
 		},
 		spanNanos: 1_000_000_000,
 	}
-	out := captureOutput(func() {
-		if err := cmdTimelineCompare(parsed, timelineCompareOpts{leftEvent: "cpu", rightEvent: "wall", buckets: 1}); err != nil {
+	out := captureAppOut(func(io appIO) {
+		if err := cmdTimelineCompare(io, parsed, timelineCompareOpts{leftEvent: "cpu", rightEvent: "wall", buckets: 1}); err != nil {
 			t.Fatalf("cmdTimelineCompare: %v", err)
 		}
 	})
@@ -6741,7 +6634,7 @@ func TestCmdTimelineCompareMissingWall(t *testing.T) {
 	if err != nil {
 		t.Fatalf("parseJFRData: %v", err)
 	}
-	err = cmdTimelineCompare(parsed, timelineCompareOpts{leftEvent: "cpu", rightEvent: "wall", buckets: 5})
+	err = cmdTimelineCompare(discardIO(), parsed, timelineCompareOpts{leftEvent: "cpu", rightEvent: "wall", buckets: 5})
 	if err == nil {
 		t.Fatal("expected error when wall event is missing")
 	}
@@ -6915,7 +6808,7 @@ func TestScanChunkHeadersMaxUint64Size(t *testing.T) {
 	binary.BigEndian.PutUint64(buf[40:], 500)  // durationNanos
 
 	// Should not panic; should process the one chunk then break.
-	_, _, err := scanChunkHeaders(buf)
+	_, _, err := scanChunkHeaders(buf, nil)
 	if err != nil {
 		t.Errorf("expected no error (one valid chunk header), got: %v", err)
 	}
@@ -6941,7 +6834,7 @@ func TestScanChunkHeadersOverflowSecondChunk(t *testing.T) {
 	binary.BigEndian.PutUint64(buf[off+40:], 300)
 
 	// Must not panic. Both chunks are counted; second triggers truncation warning.
-	_, _, err := scanChunkHeaders(buf)
+	_, _, err := scanChunkHeaders(buf, nil)
 	if err != nil {
 		t.Errorf("expected no error (two chunk headers parsed), got: %v", err)
 	}
@@ -7049,8 +6942,8 @@ func TestParseJFRMultichunkExecEventName(t *testing.T) {
 }
 
 func TestEventsBranchMisses(t *testing.T) {
-	out := captureOutput(func() {
-		err := cmdEvents(jfrFixture("branch-misses.jfr"))
+	out := captureAppOut(func(io appIO) {
+		err := cmdEvents(io, jfrFixture("branch-misses.jfr"))
 		if err != nil {
 			t.Fatalf("cmdEvents: %v", err)
 		}
@@ -7061,7 +6954,7 @@ func TestEventsBranchMisses(t *testing.T) {
 }
 
 func TestHotBranchMissesAutoSelect(t *testing.T) {
-	pctx, err := preprocessProfile(preprocessOpts{
+	pctx, err := preprocessProfile(discardIO(), preprocessOpts{
 		path: jfrFixture("branch-misses.jfr"),
 	})
 	if err != nil {
@@ -7076,7 +6969,7 @@ func TestHotBranchMissesAutoSelect(t *testing.T) {
 }
 
 func TestHotBranchMissesExplicit(t *testing.T) {
-	pctx, err := preprocessProfile(preprocessOpts{
+	pctx, err := preprocessProfile(discardIO(), preprocessOpts{
 		eventFlag: "branch-misses",
 		path:      jfrFixture("branch-misses.jfr"),
 	})
@@ -7092,7 +6985,7 @@ func TestHotBranchMissesExplicit(t *testing.T) {
 }
 
 func TestHotBranchMissesCpuFails(t *testing.T) {
-	pctx, err := preprocessProfile(preprocessOpts{
+	pctx, err := preprocessProfile(discardIO(), preprocessOpts{
 		eventFlag: "cpu",
 		path:      jfrFixture("branch-misses.jfr"),
 	})
@@ -7115,7 +7008,7 @@ func TestPreprocessBranchMissesCollapsedReject(t *testing.T) {
 	fmt.Fprintln(tmp, "A;B;C 10")
 	tmp.Close()
 
-	_, err = preprocessProfile(preprocessOpts{
+	_, err = preprocessProfile(discardIO(), preprocessOpts{
 		eventFlag: "branch-misses",
 		path:      tmp.Name(),
 	})
@@ -7141,7 +7034,7 @@ func TestPreprocessCollapsedStdinRejectsUnknownEvent(t *testing.T) {
 
 func TestPostParseValidationUnknownEvent(t *testing.T) {
 	// Requesting a non-existent perf event on a cpu.jfr should fail post-parse
-	_, err := preprocessProfile(preprocessOpts{
+	_, err := preprocessProfile(discardIO(), preprocessOpts{
 		eventFlag: "cache-misses",
 		path:      jfrFixture("cpu.jfr"),
 	})
@@ -7156,7 +7049,7 @@ func TestPostParseValidationUnknownEvent(t *testing.T) {
 func TestHotBranchMissesExplicitWithEmptyWindow(t *testing.T) {
 	// -e branch-misses --from 1h on branch-misses.jfr: the window is empty
 	// but the event exists in the file; should succeed with empty output.
-	pctx, err := preprocessProfile(preprocessOpts{
+	pctx, err := preprocessProfile(discardIO(), preprocessOpts{
 		eventFlag: "branch-misses",
 		path:      jfrFixture("branch-misses.jfr"),
 		fromStr:   "1h",
@@ -7171,7 +7064,7 @@ func TestHotBranchMissesExplicitWithEmptyWindow(t *testing.T) {
 
 func TestHotCacheMissesOnCpuWithEmptyWindow(t *testing.T) {
 	// -e cache-misses --from 1h on cpu.jfr: event doesn't exist at all.
-	_, err := preprocessProfile(preprocessOpts{
+	_, err := preprocessProfile(discardIO(), preprocessOpts{
 		eventFlag: "cache-misses",
 		path:      jfrFixture("cpu.jfr"),
 		fromStr:   "1h",
@@ -7310,11 +7203,11 @@ func TestSingleFileWindowDiffMatchesTwoParses(t *testing.T) {
 			mustNoErr(t, err)
 			p2, err := parseJFRData(path, allEventTypes(), parseOpts{collectTimestamps: true, window: &tc.w2})
 			mustNoErr(t, err)
-			want := captureOutput(func() {
-				cmdDiff(p1.stacksByEvent["cpu"], p2.stacksByEvent["cpu"], 0.5, 0, false)
+			want := captureOut(func(w io.Writer) {
+				cmdDiff(w, p1.stacksByEvent["cpu"], p2.stacksByEvent["cpu"], 0.5, 0, false)
 			})
-			got := captureOutput(func() {
-				mustNoErr(t, runSingleFileWindowDiff(path, tc.w1, tc.w2, "cpu", "", 0.5, 0, false))
+			got := captureAppOut(func(io appIO) {
+				mustNoErr(t, runSingleFileWindowDiff(io, path, tc.w1, tc.w2, "cpu", "", 0.5, 0, false))
 			})
 			if got != want {
 				t.Errorf("single-pass diff mismatch:\ngot:\n%s\nwant:\n%s", got, want)
@@ -7341,26 +7234,26 @@ func TestDeterministicTieBreaking(t *testing.T) {
 		{frames: []string{"Root.main", "com/d/Mod.delta"}, lines: []uint32{1, 40}, count: 10, thread: "worker-d"},
 	})
 
-	wantHot := captureOutput(func() { mustNoErr(t, cmdHot(sf, 0, false, 0)) })
+	wantHot := captureOut(func(w io.Writer) { mustNoErr(t, cmdHot(w, sf, 0, false, 0)) })
 	wantTree := computeTreeString(sf, "", 4, 0)
-	wantThreads := captureOutput(func() { cmdThreads(sf, 0, false) })
-	wantLines := captureOutput(func() { mustNoErr(t, cmdLines(sf, "Mod", 0, false)) })
-	wantDiff := captureOutput(func() { cmdDiff(sf, other, 0.5, 0, false) })
+	wantThreads := captureOut(func(w io.Writer) { cmdThreads(w, sf, 0, false) })
+	wantLines := captureOut(func(w io.Writer) { mustNoErr(t, cmdLines(w, sf, "Mod", 0, false)) })
+	wantDiff := captureOut(func(w io.Writer) { cmdDiff(w, sf, other, 0.5, 0, false) })
 
 	for i := range 20 {
-		if got := captureOutput(func() { mustNoErr(t, cmdHot(sf, 0, false, 0)) }); got != wantHot {
+		if got := captureOut(func(w io.Writer) { mustNoErr(t, cmdHot(w, sf, 0, false, 0)) }); got != wantHot {
 			t.Fatalf("iter %d: non-deterministic hot output", i)
 		}
 		if got := computeTreeString(sf, "", 4, 0); got != wantTree {
 			t.Fatalf("iter %d: non-deterministic tree output", i)
 		}
-		if got := captureOutput(func() { cmdThreads(sf, 0, false) }); got != wantThreads {
+		if got := captureOut(func(w io.Writer) { cmdThreads(w, sf, 0, false) }); got != wantThreads {
 			t.Fatalf("iter %d: non-deterministic threads output", i)
 		}
-		if got := captureOutput(func() { mustNoErr(t, cmdLines(sf, "Mod", 0, false)) }); got != wantLines {
+		if got := captureOut(func(w io.Writer) { mustNoErr(t, cmdLines(w, sf, "Mod", 0, false)) }); got != wantLines {
 			t.Fatalf("iter %d: non-deterministic lines output", i)
 		}
-		if got := captureOutput(func() { cmdDiff(sf, other, 0.5, 0, false) }); got != wantDiff {
+		if got := captureOut(func(w io.Writer) { cmdDiff(w, sf, other, 0.5, 0, false) }); got != wantDiff {
 			t.Fatalf("iter %d: non-deterministic diff output", i)
 		}
 	}
@@ -7375,7 +7268,7 @@ func TestUpdateAndInitReturnErrors(t *testing.T) {
 	})
 
 	version = "dev"
-	if err := cmdUpdate(false); err == nil || !strings.Contains(err.Error(), "dev build") {
+	if err := cmdUpdate(discardIO(), false); err == nil || !strings.Contains(err.Error(), "dev build") {
 		t.Fatalf("expected dev build error from cmdUpdate, got %v", err)
 	}
 
@@ -7383,24 +7276,14 @@ func TestUpdateAndInitReturnErrors(t *testing.T) {
 	latestReleaseTag = func(repo string, timeout time.Duration) (string, error) {
 		return "v0.22", nil
 	}
-	out := captureOutput(func() {
-		mustNoErr(t, cmdUpdate(true))
+	out := captureAppOut(func(io appIO) {
+		mustNoErr(t, cmdUpdate(io, true))
 	})
 	if !strings.Contains(out, "already the latest version") {
 		t.Errorf("expected already-latest message, got %q", out)
 	}
 
-	if err := cmdInit(initOpts{asprof: "/nonexistent/asprof"}); err == nil || !strings.Contains(err.Error(), "asprof not found") {
+	if err := cmdInit(discardIO(), initOpts{asprof: "/nonexistent/asprof"}); err == nil || !strings.Contains(err.Error(), "asprof not found") {
 		t.Fatalf("expected error for missing --asprof, got %v", err)
-	}
-}
-
-func TestCaptureOutputLargePayload(t *testing.T) {
-	payload := strings.Repeat("x", 128*1024)
-	got := captureOutput(func() {
-		fmt.Print(payload)
-	})
-	if len(got) != len(payload) {
-		t.Fatalf("captured %d bytes, want %d", len(got), len(payload))
 	}
 }

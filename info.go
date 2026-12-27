@@ -2,12 +2,13 @@ package main
 
 import (
 	"fmt"
+	"io"
 	"strings"
 
 	"github.com/spf13/cobra"
 )
 
-func newInfoCmd() *cobra.Command {
+func newInfoCmd(ioStreams appIO) *cobra.Command {
 	var shared sharedFlags
 	var expand int
 	var topThreads int
@@ -21,7 +22,7 @@ func newInfoCmd() *cobra.Command {
 			opts.countUsers = true
 			opts.needCrossEvent = true
 			opts.quietEventSelection = true
-			pctx, err := preprocessProfile(opts)
+			pctx, err := preprocessProfile(ioStreams, opts)
 			if err != nil {
 				return err
 			}
@@ -29,7 +30,7 @@ func newInfoCmd() *cobra.Command {
 			if pctx.parsed != nil {
 				userCounts = pctx.parsed.userCounts
 			}
-			cmdInfo(pctx.sf, infoOpts{
+			cmdInfo(ioStreams.out, pctx.sf, infoOpts{
 				eventType:     pctx.eventType,
 				hasMetadata:   pctx.hasMetadata,
 				eventCounts:   pctx.eventCounts,
@@ -62,56 +63,56 @@ type infoOpts struct {
 	stacksByEvent map[string]*stackFile
 }
 
-func cmdInfo(sf *stackFile, opts infoOpts) {
+func cmdInfo(w io.Writer, sf *stackFile, opts infoOpts) {
 	// === Header ===
 	if opts.spanNanos > 0 {
-		fmt.Printf("Duration: %s  Samples: %d (%s)\n\n", formatDuration(opts.spanNanos), sf.totalSamples, opts.eventType)
+		fmt.Fprintf(w, "Duration: %s  Samples: %d (%s)\n\n", formatDuration(opts.spanNanos), sf.totalSamples, opts.eventType)
 	} else if opts.hasMetadata && len(opts.eventCounts) > 0 {
-		fmt.Printf("Event: %s\n\n", opts.eventType)
+		fmt.Fprintf(w, "Event: %s\n\n", opts.eventType)
 	}
 
 	// === CPU vs WALL ===
-	printCrossEventSummary(opts.stacksByEvent, opts.topThreads)
+	printCrossEventSummary(w, opts.stacksByEvent, opts.topThreads)
 
 	// === THREADS ===
 	ranked, _, hasThread := computeThreads(sf)
 	if hasThread {
 		shown := ranked[:truncate(len(ranked), opts.topThreads)]
-		fmt.Printf("=== THREADS (top %d) ===\n", len(shown))
+		fmt.Fprintf(w, "=== THREADS (top %d) ===\n", len(shown))
 		for _, e := range shown {
 			pct := pctOf(e.samples, sf.totalSamples)
-			fmt.Printf("%-30s %9d %6.1f%%\n", e.name, e.samples, pct)
+			fmt.Fprintf(w, "%-30s %9d %6.1f%%\n", e.name, e.samples, pct)
 		}
-		fmt.Println()
+		fmt.Fprintln(w)
 	}
 
 	// === HOT METHODS ===
 	hot := computeHot(sf, false)
 	if len(hot) > 0 {
-		printHotTables(hot, opts.topMethods, sf.totalSamples, true)
+		printHotTables(w, hot, opts.topMethods, sf.totalSamples, true)
 	}
 
-	fmt.Printf("\nTotal samples: %d\n", sf.totalSamples)
+	fmt.Fprintf(w, "\nTotal samples: %d\n", sf.totalSamples)
 
 	// === DRILL-DOWN ===
 	if opts.expand > 0 && len(hot) > 0 {
 		drillDown := hot[:truncate(len(hot), opts.expand)]
 		for _, h := range drillDown {
 			sp := pctOf(h.selfCount, sf.totalSamples)
-			fmt.Printf("\n=== DRILL-DOWN: %s (self=%.1f%%) ===\n", h.name, sp)
+			fmt.Fprintf(w, "\n=== DRILL-DOWN: %s (self=%.1f%%) ===\n", h.name, sp)
 
-			fmt.Println("--- tree (callees) ---")
-			cmdTree(sf, h.name, 3, 1.0)
+			fmt.Fprintln(w, "--- tree (callees) ---")
+			cmdTree(w, sf, h.name, 3, 1.0)
 
-			fmt.Println("--- callers ---")
-			cmdCallers(sf, h.name, 3, 1.0)
+			fmt.Fprintln(w, "--- callers ---")
+			cmdCallers(w, sf, h.name, 3, 1.0)
 
 			lines, _ := computeLines(sf, h.name, 5, false)
 			if len(lines) > 0 {
-				fmt.Println("--- lines ---")
+				fmt.Fprintln(w, "--- lines ---")
 				for _, le := range lines {
 					pct := pctOf(le.samples, sf.totalSamples)
-					fmt.Printf("%s:%-8d %8d %6.1f%%\n", le.name, le.line, le.samples, pct)
+					fmt.Fprintf(w, "%s:%-8d %8d %6.1f%%\n", le.name, le.line, le.samples, pct)
 				}
 			}
 		}
@@ -121,7 +122,7 @@ func cmdInfo(sf *stackFile, opts infoOpts) {
 	if opts.hasMetadata && len(opts.eventCounts) > 1 {
 		others := formatEventList(opts.eventCounts, opts.eventType)
 		if len(others) > 0 {
-			fmt.Printf("\nAlso available: %s\n", strings.Join(others, ", "))
+			fmt.Fprintf(w, "\nAlso available: %s\n", strings.Join(others, ", "))
 		}
 	}
 
@@ -130,11 +131,11 @@ func cmdInfo(sf *stackFile, opts infoOpts) {
 		for _, e := range sortEventCounts(opts.userCounts) {
 			names = append(names, fmt.Sprintf("%s (%d)", displayUserText(e.name), e.samples))
 		}
-		fmt.Printf("\nUser events: %s\n", strings.Join(names, ", "))
+		fmt.Fprintf(w, "\nUser events: %s\n", strings.Join(names, ", "))
 	}
 }
 
-func printCrossEventSummary(stacksByEvent map[string]*stackFile, topGroups int) {
+func printCrossEventSummary(w io.Writer, stacksByEvent map[string]*stackFile, topGroups int) {
 	if stacksByEvent == nil {
 		return
 	}
@@ -194,11 +195,11 @@ func printCrossEventSummary(stacksByEvent map[string]*stackFile, topGroups int) 
 	}
 
 	shown := rows[:truncate(len(rows), topGroups)]
-	fmt.Printf("=== CPU vs WALL ===\n")
-	fmt.Printf("%-30s %7s %7s\n", "GROUP (threads)", "CPU%", "WALL%")
+	fmt.Fprintf(w, "=== CPU vs WALL ===\n")
+	fmt.Fprintf(w, "%-30s %7s %7s\n", "GROUP (threads)", "CPU%", "WALL%")
 	for _, r := range shown {
 		label := fmt.Sprintf("%s (%d)", r.name, r.threads)
-		fmt.Printf("%-30s %6.1f%% %6.1f%%\n", label, r.cpuPct, r.wallPct)
+		fmt.Fprintf(w, "%-30s %6.1f%% %6.1f%%\n", label, r.cpuPct, r.wallPct)
 	}
-	fmt.Println()
+	fmt.Fprintln(w)
 }

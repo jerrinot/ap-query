@@ -21,14 +21,14 @@ import (
 	"github.com/spf13/cobra"
 )
 
-func newInitCmd() *cobra.Command {
+func newInitCmd(ioStreams appIO) *cobra.Command {
 	var opts initOpts
 	cmd := &cobra.Command{
 		Use:   "init",
 		Short: "Install agent skill for JFR profiling analysis",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			return cmdInit(opts)
+			return cmdInit(ioStreams, opts)
 		},
 	}
 	cmd.Flags().StringVar(&opts.asprof, "asprof", "", "Path to asprof binary")
@@ -72,7 +72,8 @@ type initOpts struct {
 	stdout  bool
 }
 
-func cmdInit(opts initOpts) error {
+func cmdInit(ioStreams appIO, opts initOpts) error {
+	ioStreams = ioStreams.withDefaults()
 	apQueryPath, err := resolveSelfExecutable()
 	if err != nil {
 		return err
@@ -88,9 +89,9 @@ func cmdInit(opts initOpts) error {
 	} else {
 		asprofPath = findAsprof()
 		if asprofPath != "" {
-			fmt.Fprintf(os.Stderr, "Found asprof: %s\n", asprofPath)
+			fmt.Fprintf(ioStreams.err, "Found asprof: %s\n", asprofPath)
 		} else {
-			asprofPath, err = promptOrDownloadAsprof(opts.stdout)
+			asprofPath, err = promptOrDownloadAsprof(ioStreams, opts.stdout)
 			if err != nil {
 				return err
 			}
@@ -101,7 +102,7 @@ func cmdInit(opts initOpts) error {
 	content = strings.ReplaceAll(content, "{{ASPROF_PATH}}", asprofPath)
 
 	if opts.stdout {
-		fmt.Print(content)
+		fmt.Fprint(ioStreams.out, content)
 		return nil
 	}
 
@@ -128,13 +129,13 @@ func cmdInit(opts initOpts) error {
 	}
 
 	for _, t := range targets {
-		if err := writeSkill(baseDir, t, content, opts.force, opts.project); err != nil {
+		if err := writeSkill(ioStreams.err, baseDir, t, content, opts.force, opts.project); err != nil {
 			return err
 		}
 	}
 
-	fmt.Fprintf(os.Stderr, "  ap-query: %s\n", apQueryPath)
-	fmt.Fprintf(os.Stderr, "  asprof:   %s\n", asprofPath)
+	fmt.Fprintf(ioStreams.err, "  ap-query: %s\n", apQueryPath)
+	fmt.Fprintf(ioStreams.err, "  asprof:   %s\n", asprofPath)
 	return nil
 }
 
@@ -164,7 +165,7 @@ func resolveTargets(baseDir string, claude, codex, project bool) []string {
 	return targets
 }
 
-func writeSkill(baseDir, agent, content string, force, project bool) error {
+func writeSkill(errOut io.Writer, baseDir, agent, content string, force, project bool) error {
 	dir := skillDir(agent, baseDir, project)
 	if err := os.MkdirAll(dir, 0755); err != nil {
 		return fmt.Errorf("cannot create directory %s: %w", dir, err)
@@ -176,7 +177,9 @@ func writeSkill(baseDir, agent, content string, force, project bool) error {
 	if err := os.WriteFile(skillPath, []byte(content), 0644); err != nil {
 		return fmt.Errorf("cannot write %s: %w", skillPath, err)
 	}
-	fmt.Fprintf(os.Stderr, "Skill installed: %s\n", skillPath)
+	if errOut != nil {
+		fmt.Fprintf(errOut, "Skill installed: %s\n", skillPath)
+	}
 	return nil
 }
 
@@ -222,11 +225,11 @@ func asprofSearchDirs() []string {
 
 // promptOrDownloadAsprof asks the user to provide a path or download automatically.
 // In non-interactive mode (stdout), it downloads directly.
-func promptOrDownloadAsprof(nonInteractive bool) (string, error) {
+func promptOrDownloadAsprof(ioStreams appIO, nonInteractive bool) (string, error) {
 	if !nonInteractive {
-		fmt.Fprintln(os.Stderr, "asprof not found.")
-		fmt.Fprintf(os.Stderr, "Enter path to asprof, or press Enter to download automatically: ")
-		scanner := bufio.NewScanner(os.Stdin)
+		fmt.Fprintln(ioStreams.err, "asprof not found.")
+		fmt.Fprintf(ioStreams.err, "Enter path to asprof, or press Enter to download automatically: ")
+		scanner := bufio.NewScanner(ioStreams.in)
 		if scanner.Scan() {
 			if p := strings.TrimSpace(scanner.Text()); p != "" {
 				p = expandPath(p)
@@ -236,16 +239,16 @@ func promptOrDownloadAsprof(nonInteractive bool) (string, error) {
 				return p, nil
 			}
 		}
-		fmt.Fprintln(os.Stderr, "Downloading async-profiler...")
+		fmt.Fprintln(ioStreams.err, "Downloading async-profiler...")
 	} else {
-		fmt.Fprintln(os.Stderr, "asprof not found, downloading async-profiler...")
+		fmt.Fprintln(ioStreams.err, "asprof not found, downloading async-profiler...")
 	}
 
 	p, err := downloadAsprof()
 	if err != nil {
 		return "", fmt.Errorf("%w\n  install async-profiler manually and use --asprof PATH", err)
 	}
-	fmt.Fprintf(os.Stderr, "Installed asprof: %s\n", p)
+	fmt.Fprintf(ioStreams.err, "Installed asprof: %s\n", p)
 	return p, nil
 }
 
@@ -430,7 +433,8 @@ func extractAsprofFromSkill(content string) string {
 
 // updateInstalledSkills scans global skill directories for existing SKILL.md
 // files and re-runs init on the new binary to regenerate them.
-func updateInstalledSkills(execPath string) {
+func updateInstalledSkills(ioStreams appIO, execPath string) {
+	ioStreams = ioStreams.withDefaults()
 	home, err := os.UserHomeDir()
 	if err != nil {
 		return
@@ -469,15 +473,15 @@ func updateInstalledSkills(execPath string) {
 			asprofPath = findAsprof()
 		}
 		if asprofPath == "" {
-			fmt.Fprintf(os.Stderr, "warning: cannot determine asprof path for %s skill, skipping\n", agent.name)
+			fmt.Fprintf(ioStreams.err, "warning: cannot determine asprof path for %s skill, skipping\n", agent.name)
 			continue
 		}
 
 		cmd := exec.Command(execPath, "init", "--force", agent.flag, "--asprof", asprofPath)
-		cmd.Stdout = os.Stdout
-		cmd.Stderr = os.Stderr
+		cmd.Stdout = ioStreams.out
+		cmd.Stderr = ioStreams.err
 		if err := cmd.Run(); err != nil {
-			fmt.Fprintf(os.Stderr, "warning: failed to update %s skill: %v\n", agent.name, err)
+			fmt.Fprintf(ioStreams.err, "warning: failed to update %s skill: %v\n", agent.name, err)
 		}
 	}
 }

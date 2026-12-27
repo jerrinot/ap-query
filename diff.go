@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	"io"
 	"math"
 	"sort"
 	"strings"
@@ -43,9 +44,9 @@ type diffSide struct {
 	collapsedSF *stackFile     // non-nil for collapsed stdin
 }
 
-func parseDiffSide(path string, eventsToParse map[string]struct{}) (diffSide, error) {
+func parseDiffSide(ioStreams appIO, path string, eventsToParse map[string]struct{}) (diffSide, error) {
 	if path == "-" {
-		res, err := parseStdin(eventsToParse)
+		res, err := parseStdin(ioStreams.in, eventsToParse)
 		if err != nil {
 			return diffSide{}, err
 		}
@@ -54,7 +55,7 @@ func parseDiffSide(path string, eventsToParse map[string]struct{}) (diffSide, er
 		}
 		return diffSide{path: path, collapsedSF: res.sf}, nil
 	}
-	p, err := parseStructuredProfile(path, eventsToParse)
+	p, err := parseStructuredProfile(path, eventsToParse, ioStreams.err)
 	if err != nil {
 		return diffSide{}, err
 	}
@@ -83,7 +84,7 @@ func (s diffSide) stackFile(eventType string) (*stackFile, error) {
 	}
 }
 
-func newDiffCmd() *cobra.Command {
+func newDiffCmd(ioStreams appIO) *cobra.Command {
 	var event string
 	var thread string
 	var minDelta float64
@@ -125,12 +126,12 @@ func newDiffCmd() *cobra.Command {
 				if !afterWindow.specified {
 					return fmt.Errorf("single-file diff requires at least one of --vs-from or --vs-to")
 				}
-				return runSingleFileWindowDiff(path, beforeWindow, afterWindow, event, thread, minDelta, top, fqn)
+				return runSingleFileWindowDiff(ioStreams, path, beforeWindow, afterWindow, event, thread, minDelta, top, fqn)
 			}
 			if windowMode {
 				return fmt.Errorf("--from/--to/--vs-from/--vs-to can only be used with single-file diff mode")
 			}
-			return runTwoFileDiff(args[0], args[1], event, thread, minDelta, top, fqn)
+			return runTwoFileDiff(ioStreams, args[0], args[1], event, thread, minDelta, top, fqn)
 		},
 	}
 	cmd.Flags().StringVarP(&event, "event", "e", "", "Event type: cpu, wall, alloc, lock, or hardware counter name (default: cpu)")
@@ -145,7 +146,8 @@ func newDiffCmd() *cobra.Command {
 	return cmd
 }
 
-func runTwoFileDiff(beforePath, afterPath, event, thread string, minDelta float64, top int, fqn bool) error {
+func runTwoFileDiff(ioStreams appIO, beforePath, afterPath, event, thread string, minDelta float64, top int, fqn bool) error {
+	ioStreams = ioStreams.withDefaults()
 	eventExplicit := event != ""
 	eventType := event
 	if eventType == "" {
@@ -165,11 +167,11 @@ func runTwoFileDiff(beforePath, afterPath, event, thread string, minDelta float6
 		eventsToParse = singleEventType(eventType)
 	}
 
-	beforeSide, err := parseDiffSide(beforePath, eventsToParse)
+	beforeSide, err := parseDiffSide(ioStreams, beforePath, eventsToParse)
 	if err != nil {
 		return err
 	}
-	afterSide, err := parseDiffSide(afterPath, eventsToParse)
+	afterSide, err := parseDiffSide(ioStreams, afterPath, eventsToParse)
 	if err != nil {
 		return err
 	}
@@ -197,8 +199,8 @@ func runTwoFileDiff(beforePath, afterPath, event, thread string, minDelta float6
 		before = before.filterByThread(thread)
 		after = after.filterByThread(thread)
 	}
-	printEventSelectionForDiff(eventType, eventReason, beforeEventCounts, afterEventCounts)
-	cmdDiff(before, after, minDelta, top, fqn)
+	printEventSelectionForDiff(ioStreams.err, eventType, eventReason, beforeEventCounts, afterEventCounts)
+	cmdDiff(ioStreams.out, before, after, minDelta, top, fqn)
 	return nil
 }
 
@@ -218,7 +220,8 @@ func filterTimedWindow(timedByEvent map[string][]timedEvent, w durationWindow) m
 	return out
 }
 
-func runSingleFileWindowDiff(path string, beforeWindow, afterWindow durationWindow, event, thread string, minDelta float64, top int, fqn bool) error {
+func runSingleFileWindowDiff(ioStreams appIO, path string, beforeWindow, afterWindow durationWindow, event, thread string, minDelta float64, top int, fqn bool) error {
+	ioStreams = ioStreams.withDefaults()
 	eventExplicit := event != ""
 	eventType := event
 	if eventType == "" {
@@ -243,6 +246,7 @@ func runSingleFileWindowDiff(path string, beforeWindow, afterWindow durationWind
 	parsed, err := parseJFRData(path, eventsToParse, parseOpts{
 		collectTimestamps: true,
 		window:            &durationWindow{fromNanos: minFrom, toNanos: maxTo},
+		errOut:            ioStreams.err,
 	})
 	if err != nil {
 		return err
@@ -267,8 +271,8 @@ func runSingleFileWindowDiff(path string, beforeWindow, afterWindow durationWind
 		after = after.filterByThread(thread)
 	}
 
-	printEventSelectionForDiff(eventType, eventReason, beforeEventCounts, afterEventCounts)
-	cmdDiff(before, after, minDelta, top, fqn)
+	printEventSelectionForDiff(ioStreams.err, eventType, eventReason, beforeEventCounts, afterEventCounts)
+	cmdDiff(ioStreams.out, before, after, minDelta, top, fqn)
 	return nil
 }
 
@@ -417,40 +421,40 @@ func computeDiff(before, after *stackFile, minDelta float64, top int, fqn bool) 
 	return res
 }
 
-func cmdDiff(before, after *stackFile, minDelta float64, top int, fqn bool) {
+func cmdDiff(w io.Writer, before, after *stackFile, minDelta float64, top int, fqn bool) {
 	res := computeDiff(before, after, minDelta, top, fqn)
 	anyOutput := false
 
 	if len(res.regressions) > 0 {
-		fmt.Println("REGRESSION")
+		fmt.Fprintln(w, "REGRESSION")
 		for _, e := range res.regressions {
-			fmt.Printf("  %-50s %5.1f%% -> %5.1f%%  (+%.1f%%)\n", e.name, e.before, e.after, e.delta)
+			fmt.Fprintf(w, "  %-50s %5.1f%% -> %5.1f%%  (+%.1f%%)\n", e.name, e.before, e.after, e.delta)
 		}
 		anyOutput = true
 	}
 	if len(res.improvements) > 0 {
-		fmt.Println("IMPROVEMENT")
+		fmt.Fprintln(w, "IMPROVEMENT")
 		for _, e := range res.improvements {
-			fmt.Printf("  %-50s %5.1f%% -> %5.1f%%  (%.1f%%)\n", e.name, e.before, e.after, e.delta)
+			fmt.Fprintf(w, "  %-50s %5.1f%% -> %5.1f%%  (%.1f%%)\n", e.name, e.before, e.after, e.delta)
 		}
 		anyOutput = true
 	}
 	if len(res.added) > 0 {
-		fmt.Println("NEW")
+		fmt.Fprintln(w, "NEW")
 		for _, e := range res.added {
-			fmt.Printf("  %-50s %.1f%%\n", e.name, e.after)
+			fmt.Fprintf(w, "  %-50s %.1f%%\n", e.name, e.after)
 		}
 		anyOutput = true
 	}
 	if len(res.removed) > 0 {
-		fmt.Println("GONE")
+		fmt.Fprintln(w, "GONE")
 		for _, e := range res.removed {
-			fmt.Printf("  %-50s %.1f%%\n", e.name, e.before)
+			fmt.Fprintf(w, "  %-50s %.1f%%\n", e.name, e.before)
 		}
 		anyOutput = true
 	}
 
 	if !anyOutput {
-		fmt.Println("no significant changes")
+		fmt.Fprintln(w, "no significant changes")
 	}
 }

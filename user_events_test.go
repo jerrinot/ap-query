@@ -1,8 +1,10 @@
 package main
 
 import (
+	"bytes"
 	"encoding/binary"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"slices"
@@ -176,11 +178,11 @@ func TestTimelinePartialBucket(t *testing.T) {
 	parsed := &parsedProfile{spanNanos: 1_500_000_000, timedEvents: map[string][]timedEvent{
 		"cpu": {{offsetNanos: 800_000_000, weight: 7}},
 	}}
-	out := captureOutput(func() {
-		if err := cmdTimeline(parsed, timelineOpts{eventType: "cpu", resolution: "1s"}); err != nil {
-			t.Fatal(err)
-		}
-	})
+	var outBuf bytes.Buffer
+	if err := cmdTimeline(appIO{out: &outBuf, err: io.Discard}, parsed, timelineOpts{eventType: "cpu", resolution: "1s"}); err != nil {
+		t.Fatal(err)
+	}
+	out := outBuf.String()
 	if !strings.Contains(strings.Join(strings.Fields(out), " "), "0.0s-1.0s 7") {
 		t.Fatal(out)
 	}
@@ -242,11 +244,11 @@ func TestUserEventsListOrder(t *testing.T) {
 		{offsetNanos: 3, data: "sequence=text"},
 		{offsetNanos: 0, data: "other=0"},
 	}
-	out := captureOutput(func() {
-		if err := o.printList(events); err != nil {
-			t.Fatal(err)
-		}
-	})
+	var outBuf bytes.Buffer
+	if err := o.printList(&outBuf, events); err != nil {
+		t.Fatal(err)
+	}
+	out := outBuf.String()
 	lines := strings.Split(strings.TrimSpace(out), "\n")
 	for i, v := range events {
 		if !strings.HasSuffix(lines[i+1], v.data) {
@@ -258,11 +260,11 @@ func TestUserEventsListOrder(t *testing.T) {
 func TestUserEventSummaryMissingField(t *testing.T) {
 	o := userOptions{group: "key"}
 	events := []userEvent{{data: "key=<missing> dur_ns=5"}, {data: "key=\"\""}, {data: "other=0"}}
-	out := captureOutput(func() {
-		if err := o.printSummary(events); err != nil {
-			t.Fatal(err)
-		}
-	})
+	var outBuf bytes.Buffer
+	if err := o.printSummary(&outBuf, events); err != nil {
+		t.Fatal(err)
+	}
+	out := outBuf.String()
 	if len(strings.Split(strings.TrimSpace(out), "\n")) != 4 || !strings.Contains(out, "\"\"") {
 		t.Fatal(out)
 	}
@@ -285,15 +287,10 @@ func TestUserEventTimelineScopeEnd(t *testing.T) {
 	}
 	p := newStarlarkProfile(buildStackFileFromTimed(events), parsed, "cpu", "test.jfr")
 	p.setScope(0, 375_000_000)
-	out := captureOutput(func() {
-		code := runScript(`
+	out := mustRunScript(t, `
 b = p.timeline(resolution="200ms")[-1]
 print(b.start, b.end, b.profile.duration, len(b.profile.user_events("demo.write")), len(p.user_events("demo.write")))
-`, "", nil, testTimeout, withPredeclared("p", p))
-		if code != 0 {
-			t.Fatalf("script exit %d", code)
-		}
-	})
+`, withPredeclared("p", p))
 	if out != "0.2 0.375 0.175 1 2\n" {
 		t.Fatalf("last bucket escaped parent scope: %q", out)
 	}
@@ -304,16 +301,11 @@ func TestTimelineNanosecondWindow(t *testing.T) {
 	parsed := &parsedProfile{timedEvents: map[string][]timedEvent{"cpu": events}, spanNanos: 11}
 	p := newStarlarkProfile(buildStackFileFromTimed(events), parsed, "cpu", "test.jfr")
 	p.setScope(10, 1)
-	out := captureOutput(func() {
-		code := runScript(`
+	out := mustRunScript(t, `
 for bs in [p.timeline(buckets=5), p.timeline()]:
     b = bs[-1]
     print(len(bs), b.label, b.profile.duration, b.samples)
-`, "", nil, testTimeout, withPredeclared("p", p))
-		if code != 0 {
-			t.Fatalf("script exit %d", code)
-		}
-	})
+`, withPredeclared("p", p))
 	if out != strings.Repeat("1 0.000000010s-0.000000011s 1e-09 1\n", 2) {
 		t.Fatalf("one nanosecond window: %q", out)
 	}
@@ -361,15 +353,10 @@ func TestUserEventScriptLazy(t *testing.T) {
 	if p.timedParsed == nil || p.timedParsed.userEvents != nil {
 		t.Fatal("sample-only timeline should not retain user records")
 	}
-	out := captureOutput(func() {
-		code := runScript(`
+	out := mustRunScript(t, `
 print(len(p.user_events()), p.during("demo.write").samples > 0)
 print(len(p.split(["10ms"])[1].user_events("demo.write")))
-`, "", nil, testTimeout, withPredeclared("p", p))
-		if code != 0 {
-			t.Errorf("script failed with code %d", code)
-		}
-	})
+`, withPredeclared("p", p))
 	if out != "5 True\n3\n" {
 		t.Fatal(out)
 	}
@@ -377,7 +364,7 @@ print(len(p.split(["10ms"])[1].user_events("demo.write")))
 
 func TestUserEventSummaryOverflow(t *testing.T) {
 	opts := userOptions{}
-	err := opts.printSummary([]userEvent{{name: "work", data: "dur_ns=9223372036854775807"}, {name: "work", data: "dur_ns=1"}})
+	err := opts.printSummary(io.Discard, []userEvent{{name: "work", data: "dur_ns=9223372036854775807"}, {name: "work", data: "dur_ns=1"}})
 	if err == nil || !strings.Contains(err.Error(), "overflows") {
 		t.Fatalf("expected overflow, got %v", err)
 	}
@@ -405,11 +392,11 @@ func TestUserEventsTop(t *testing.T) {
 	} {
 		for _, top := range []int{0, 1, 2, 3, 4, 7, len(events), len(events) + 1} {
 			o := userOptions{order: tc.order, list: true, top: top}
-			out := captureOutput(func() {
-				if err := o.printList(events); err != nil {
-					t.Fatal(err)
-				}
-			})
+			var outBuf bytes.Buffer
+			if err := o.printList(&outBuf, events); err != nil {
+				t.Fatal(err)
+			}
+			out := outBuf.String()
 			lines := strings.Split(strings.TrimSpace(out), "\n")[1:]
 			want := tc.want
 			if top > 0 && top < len(want) {
@@ -432,18 +419,10 @@ func BenchmarkUserEventsTop(b *testing.B) {
 	for i := range events {
 		events[i].data = fmt.Sprintf("table=abc rows=32 dur_ns=%d", i*7919%10_000)
 	}
-	out, err := os.OpenFile(os.DevNull, os.O_WRONLY, 0)
-	if err != nil {
-		b.Fatal(err)
-	}
-	defer out.Close()
-	stdout := os.Stdout
-	os.Stdout = out
-	defer func() { os.Stdout = stdout }()
 	o := userOptions{order: "dur_ns", list: true, top: 5}
 	b.ReportAllocs()
 	for b.Loop() {
-		if err := o.printList(events); err != nil {
+		if err := o.printList(io.Discard, events); err != nil {
 			b.Fatal(err)
 		}
 	}
@@ -528,11 +507,11 @@ func TestTimelineTopKeepsOverlayOnlyBuckets(t *testing.T) {
 		2: {"1.0s-2.0s 0 1", "2.0s-3.0s 5 0"},
 		4: {"1.0s-2.0s 0 1", "2.0s-3.0s 5 0", "3.0s-4.0s 0 1"},
 	} {
-		out := captureOutput(func() {
-			if err := cmdTimeline(p, timelineOpts{eventType: "cpu", buckets: 4, topN: top, overlays: []string{"work"}}); err != nil {
-				t.Fatal(err)
-			}
-		})
+		var outBuf bytes.Buffer
+		if err := cmdTimeline(appIO{out: &outBuf, err: io.Discard}, p, timelineOpts{eventType: "cpu", buckets: 4, topN: top, overlays: []string{"work"}}); err != nil {
+			t.Fatal(err)
+		}
+		out := outBuf.String()
 		var got []string
 		for _, line := range strings.Split(out, "\n") {
 			if fields := strings.Fields(line); len(fields) >= 3 && strings.Contains(fields[0], "s-") {
@@ -611,11 +590,11 @@ func TestUserEventGroupLabels(t *testing.T) {
 		{data: "key=\" value \" dur_ns=8"},
 		{data: "key=value dur_ns=9"},
 	}
-	out := captureOutput(func() {
-		if err := o.printSummary(events); err != nil {
-			t.Fatal(err)
-		}
-	})
+	var outBuf bytes.Buffer
+	if err := o.printSummary(&outBuf, events); err != nil {
+		t.Fatal(err)
+	}
+	out := outBuf.String()
 	lines := strings.Split(strings.TrimSpace(out), "\n")[1:]
 	want := []string{`""`, `"\"\""`, `"<missing>"`, `"\"<missing>\""`, "<missing>", `"\n"`, `"\"\\n\""`, `" value "`, "value"}
 	if len(lines) != len(want) {

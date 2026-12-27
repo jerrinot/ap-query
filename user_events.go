@@ -3,6 +3,7 @@ package main
 import (
 	"cmp"
 	"fmt"
+	"io"
 	"math"
 	"math/big"
 	"slices"
@@ -22,7 +23,7 @@ type userOptions struct {
 	top                int
 }
 
-func newUserEventsCmd() *cobra.Command {
+func newUserEventsCmd(ioStreams appIO) *cobra.Command {
 	var o userOptions
 	cmd := &cobra.Command{
 		Use:   "user-events <file>",
@@ -37,7 +38,7 @@ such as "" for an empty value and "<missing>" for the literal string.`,
 		Example: `  ap-query user-events profile.jfr --type demo.write --group-by table
   ap-query user-events profile.jfr --list --sort dur_ns --top 10`,
 		Args: cobra.ExactArgs(1),
-		RunE: func(_ *cobra.Command, args []string) error { return o.run(args[0]) },
+		RunE: func(_ *cobra.Command, args []string) error { return o.run(ioStreams, args[0]) },
 	}
 	o.scopeFlags.register(cmd)
 	cmd.Flags().StringVar(&o.name, "type", "", "Exact user event type")
@@ -49,7 +50,8 @@ such as "" for an empty value and "<missing>" for the literal string.`,
 	return cmd
 }
 
-func (o *userOptions) run(path string) error {
+func (o *userOptions) run(ioStreams appIO, path string) error {
+	ioStreams = ioStreams.withDefaults()
 	if detectFormat(path) != formatJFR {
 		return fmt.Errorf("user-events requires a JFR file")
 	}
@@ -74,7 +76,7 @@ func (o *userOptions) run(path string) error {
 	if err != nil {
 		return err
 	}
-	po := parseOpts{collectUsers: true, collectSpans: sf != nil}
+	po := parseOpts{collectUsers: true, collectSpans: sf != nil, errOut: ioStreams.err}
 	if o.name != "" {
 		po.userTypes = []string{o.name}
 	}
@@ -97,13 +99,13 @@ func (o *userOptions) run(path string) error {
 		events = append(events, e)
 	}
 	if len(events) == 0 {
-		fmt.Println("No user events match.")
+		fmt.Fprintln(ioStreams.out, "No user events match.")
 		return nil
 	}
 	if o.list {
-		return o.printList(events)
+		return o.printList(ioStreams.out, events)
 	}
-	return o.printSummary(events)
+	return o.printSummary(ioStreams.out, events)
 }
 
 func (e userEvent) inScope(from, to int64, thread string, spans *spanIndex) bool {
@@ -133,7 +135,7 @@ func userGroupLabel(value string, present bool) string {
 	return displayUserText(value)
 }
 
-func (o *userOptions) printSummary(events []userEvent) error {
+func (o *userOptions) printSummary(w io.Writer, events []userEvent) error {
 	type stats struct {
 		name         string
 		count, timed int
@@ -180,13 +182,13 @@ func (o *userOptions) printSummary(events []userEvent) error {
 		label = o.group
 	}
 	const format = "%-24s %9s %10s %10s %10s\n"
-	fmt.Printf(format, label, "COUNT", "TOTAL", "AVG", "MAX")
+	fmt.Fprintf(w, format, label, "COUNT", "TOTAL", "AVG", "MAX")
 	for _, g := range rows[:truncate(len(rows), o.top)] {
 		total, avg, peak := "-", "-", "-"
 		if g.timed > 0 {
 			total, avg, peak = userDuration(g.total), userDuration(g.total/int64(g.timed)), userDuration(g.max)
 		}
-		fmt.Printf(format, g.name, strconv.Itoa(g.count), total, avg, peak)
+		fmt.Fprintf(w, format, g.name, strconv.Itoa(g.count), total, avg, peak)
 	}
 	return nil
 }
@@ -336,16 +338,16 @@ func (o *userOptions) listRows(events []userEvent) ([]userRow, error) {
 	return rows, nil
 }
 
-func (o *userOptions) printList(events []userEvent) error {
+func (o *userOptions) printList(w io.Writer, events []userEvent) error {
 	rows, err := o.listRows(events)
 	if err != nil {
 		return err
 	}
 	const format = "%-15s %-22s %-24s %10s  %s\n"
-	fmt.Printf(format, "OFFSET", "THREAD", "TYPE", "DURATION", "DATA")
+	fmt.Fprintf(w, format, "OFFSET", "THREAD", "TYPE", "DURATION", "DATA")
 	for _, r := range rows {
 		e := r.event
-		fmt.Printf(format, time.Duration(e.offsetNanos), displayUserText(e.thread), displayUserText(e.name), userDuration(e.duration()), displayUserText(e.data))
+		fmt.Fprintf(w, format, time.Duration(e.offsetNanos), displayUserText(e.thread), displayUserText(e.name), userDuration(e.duration()), displayUserText(e.data))
 	}
 	return nil
 }

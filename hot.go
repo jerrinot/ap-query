@@ -2,12 +2,13 @@ package main
 
 import (
 	"fmt"
+	"io"
 	"sort"
 
 	"github.com/spf13/cobra"
 )
 
-func newHotCmd() *cobra.Command {
+func newHotCmd(ioStreams appIO) *cobra.Command {
 	var shared sharedFlags
 	var top int
 	var fqn bool
@@ -20,11 +21,11 @@ func newHotCmd() *cobra.Command {
 			if assertBelow < 0 {
 				return fmt.Errorf("--assert-below must not be negative (got %g)", assertBelow)
 			}
-			pctx, err := preprocessProfile(shared.toOpts(args[0]))
+			pctx, err := preprocessProfile(ioStreams, shared.toOpts(args[0]))
 			if err != nil {
 				return err
 			}
-			return cmdHot(pctx.sf, top, fqn, assertBelow)
+			return cmdHot(ioStreams.out, pctx.sf, top, fqn, assertBelow)
 		},
 	}
 	shared.register(cmd)
@@ -178,19 +179,19 @@ func computeHotSorted(sf *stackFile, fqn bool, sortBy string) ([]hotEntry, error
 	return ranked, nil
 }
 
-func printHotTables(ranked []hotEntry, top, totalSamples int, showTopN bool) {
+func printHotTables(w io.Writer, ranked []hotEntry, top, totalSamples int, showTopN bool) {
 	selfRanked := ranked[:truncate(len(ranked), top)]
 
 	if showTopN {
-		fmt.Printf("=== RANK BY SELF TIME (top %d) ===\n", len(selfRanked))
+		fmt.Fprintf(w, "=== RANK BY SELF TIME (top %d) ===\n", len(selfRanked))
 	} else {
-		fmt.Println("=== RANK BY SELF TIME ===")
+		fmt.Fprintln(w, "=== RANK BY SELF TIME ===")
 	}
-	fmt.Printf("%-50s %7s %7s %9s\n", "METHOD", "SELF%", "TOTAL%", "SAMPLES")
+	fmt.Fprintf(w, "%-50s %7s %7s %9s\n", "METHOD", "SELF%", "TOTAL%", "SAMPLES")
 	for _, e := range selfRanked {
 		sp := pctOf(e.selfCount, totalSamples)
 		tp := pctOf(e.totalCount, totalSamples)
-		fmt.Printf("%-50s %6.1f%% %6.1f%% %9d\n", e.name, sp, tp, e.selfCount)
+		fmt.Fprintf(w, "%-50s %6.1f%% %6.1f%% %9d\n", e.name, sp, tp, e.selfCount)
 	}
 
 	totalRanked := make([]hotEntry, len(ranked))
@@ -198,28 +199,28 @@ func printHotTables(ranked []hotEntry, top, totalSamples int, showTopN bool) {
 	sortHotByTotal(totalRanked)
 	totalRanked = totalRanked[:truncate(len(totalRanked), top)]
 
-	fmt.Println()
+	fmt.Fprintln(w)
 	if showTopN {
-		fmt.Printf("=== RANK BY TOTAL TIME (top %d) ===\n", len(totalRanked))
+		fmt.Fprintf(w, "=== RANK BY TOTAL TIME (top %d) ===\n", len(totalRanked))
 	} else {
-		fmt.Println("=== RANK BY TOTAL TIME ===")
+		fmt.Fprintln(w, "=== RANK BY TOTAL TIME ===")
 	}
-	fmt.Printf("%-50s %7s %7s %9s\n", "METHOD", "SELF%", "TOTAL%", "SAMPLES")
+	fmt.Fprintf(w, "%-50s %7s %7s %9s\n", "METHOD", "SELF%", "TOTAL%", "SAMPLES")
 	for _, e := range totalRanked {
 		sp := pctOf(e.selfCount, totalSamples)
 		tp := pctOf(e.totalCount, totalSamples)
-		fmt.Printf("%-50s %6.1f%% %6.1f%% %9d\n", e.name, sp, tp, e.totalCount)
+		fmt.Fprintf(w, "%-50s %6.1f%% %6.1f%% %9d\n", e.name, sp, tp, e.totalCount)
 	}
 }
 
-func cmdHot(sf *stackFile, top int, fqn bool, assertBelow float64) error {
+func cmdHot(w io.Writer, sf *stackFile, top int, fqn bool, assertBelow float64) error {
 	ranked := computeHot(sf, fqn)
 	if len(ranked) == 0 {
-		fmt.Println("no samples (empty profile or all filtered out)")
+		fmt.Fprintln(w, "no samples (empty profile or all filtered out)")
 		return nil
 	}
 
-	printHotTables(ranked, top, sf.totalSamples, false)
+	printHotTables(w, ranked, top, sf.totalSamples, false)
 
 	if assertBelow > 0 {
 		selfPct := pctOf(ranked[0].selfCount, sf.totalSamples)

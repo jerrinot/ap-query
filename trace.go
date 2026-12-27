@@ -3,14 +3,13 @@ package main
 import (
 	"fmt"
 	"io"
-	"os"
 	"sort"
 	"strings"
 
 	"github.com/spf13/cobra"
 )
 
-func newTraceCmd() *cobra.Command {
+func newTraceCmd(ioStreams appIO) *cobra.Command {
 	var shared sharedFlags
 	var method string
 	var minPct float64
@@ -24,7 +23,7 @@ func newTraceCmd() *cobra.Command {
 			if method == "" {
 				return fmt.Errorf("-m/--method required")
 			}
-			pctx, err := preprocessProfile(shared.toOpts(args[0]))
+			pctx, err := preprocessProfile(ioStreams, shared.toOpts(args[0]))
 			if err != nil {
 				return err
 			}
@@ -34,7 +33,7 @@ func newTraceCmd() *cobra.Command {
 			} else if re != nil {
 				sf = sf.hideFrames(re)
 			}
-			cmdTrace(sf, method, minPct, fqn)
+			cmdTrace(ioStreams.out, sf, method, minPct, fqn)
 			return nil
 		},
 	}
@@ -46,12 +45,12 @@ func newTraceCmd() *cobra.Command {
 	return cmd
 }
 
-func cmdTrace(sf *stackFile, method string, minPct float64, fqn bool) {
+func cmdTrace(w io.Writer, sf *stackFile, method string, minPct float64, fqn bool) {
 	if sf.totalSamples == 0 {
-		fmt.Println("no samples (empty profile or all filtered out)")
+		fmt.Fprintln(w, "no samples (empty profile or all filtered out)")
 		return
 	}
-	writeTrace(os.Stdout, sf, method, minPct, fqn)
+	writeTrace(w, sf, method, minPct, fqn)
 }
 
 func writeTrace(w io.Writer, sf *stackFile, method string, minPct float64, fqn bool) {

@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"math"
-	"os"
 	"regexp"
 	"strings"
 	"time"
@@ -16,13 +15,13 @@ import (
 	"go.starlark.net/syntax"
 )
 
-func newScriptCmd() *cobra.Command {
+func newScriptCmd(ioStreams appIO) *cobra.Command {
 	return &cobra.Command{
 		Use:                "script [flags] <file>",
 		Short:              "Starlark scripting for custom analysis",
 		DisableFlagParsing: true,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			return cmdScript(args)
+			return cmdScript(ioStreams, args)
 		},
 	}
 }
@@ -39,10 +38,11 @@ func (e *scriptExitCode) Error() string {
 	return fmt.Sprintf("exit code %d", e.code)
 }
 
-func cmdScript(args []string) error {
+func cmdScript(ioStreams appIO, args []string) error {
+	ioStreams = ioStreams.withDefaults()
 	for _, a := range args {
 		if a == "-h" || a == "--help" {
-			fmt.Print(scriptHelpText)
+			fmt.Fprint(ioStreams.out, scriptHelpText)
 			return nil
 		}
 		if a == "--" {
@@ -95,10 +95,19 @@ func cmdScript(args []string) error {
 		return &exitError{code: 2, msg: "script command requires -c '<code>' or a script file"}
 	}
 
-	if code := runScript(inline, scriptFile, scriptArgs, timeout); code != 0 {
+	if code := runScript(ioStreams, inline, scriptFile, scriptArgs, timeout); code != 0 {
 		return &exitError{code: code}
 	}
 	return nil
+}
+
+const threadIOKey = "appIO"
+
+func scriptIO(thread *starlark.Thread) appIO {
+	if v, ok := thread.Local(threadIOKey).(appIO); ok {
+		return v
+	}
+	return stdIO()
 }
 
 type extraPredeclared struct {
@@ -110,7 +119,8 @@ func withPredeclared(name string, value starlark.Value) extraPredeclared {
 	return extraPredeclared{name: name, value: value}
 }
 
-func runScript(inline, scriptFile string, scriptArgs []string, timeout time.Duration, extras ...extraPredeclared) int {
+func runScript(ioStreams appIO, inline, scriptFile string, scriptArgs []string, timeout time.Duration, extras ...extraPredeclared) int {
+	ioStreams = ioStreams.withDefaults()
 	fileOpts := &syntax.FileOptions{
 		Set:             true,
 		While:           true,
@@ -144,9 +154,10 @@ func runScript(inline, scriptFile string, scriptArgs []string, timeout time.Dura
 	thread := &starlark.Thread{
 		Name: "script",
 		Print: func(_ *starlark.Thread, msg string) {
-			fmt.Println(msg)
+			fmt.Fprintln(ioStreams.out, msg)
 		},
 	}
+	thread.SetLocal(threadIOKey, ioStreams)
 
 	timer := time.AfterFunc(timeout, func() {
 		thread.Cancel("script timed out")
@@ -166,34 +177,35 @@ func runScript(inline, scriptFile string, scriptArgs []string, timeout time.Dura
 			return exitErr.code
 		}
 		if evalErr, ok := err.(*starlark.EvalError); ok {
-			fmt.Fprintf(os.Stderr, "error: %s\n", evalErr.Msg)
+			fmt.Fprintf(ioStreams.err, "error: %s\n", evalErr.Msg)
 			return 2
 		}
-		fmt.Fprintf(os.Stderr, "error: %v\n", err)
+		fmt.Fprintf(ioStreams.err, "error: %v\n", err)
 		return 2
 	}
 	return 0
 }
 
-func builtinFail(_ *starlark.Thread, b *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
+func builtinFail(thread *starlark.Thread, b *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
 	var msg string
 	if err := starlark.UnpackPositionalArgs(b.Name(), args, kwargs, 1, &msg); err != nil {
 		return nil, err
 	}
-	fmt.Fprintln(os.Stderr, msg)
+	fmt.Fprintln(scriptIO(thread).err, msg)
 	return nil, &scriptExitCode{code: 1}
 }
 
-func builtinWarn(_ *starlark.Thread, b *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
+func builtinWarn(thread *starlark.Thread, b *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
 	var msg string
 	if err := starlark.UnpackPositionalArgs(b.Name(), args, kwargs, 1, &msg); err != nil {
 		return nil, err
 	}
-	fmt.Fprintln(os.Stderr, msg)
+	fmt.Fprintln(scriptIO(thread).err, msg)
 	return starlark.None, nil
 }
 
-func builtinOpen(_ *starlark.Thread, b *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
+func builtinOpen(th *starlark.Thread, b *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
+	ioStreams := scriptIO(th)
 	var path, event, start, end, thread string
 	if err := starlark.UnpackArgs(b.Name(), args, kwargs,
 		"path", &path,
@@ -234,6 +246,7 @@ func builtinOpen(_ *starlark.Thread, b *starlark.Builtin, args starlark.Tuple, k
 		opts := parseOpts{
 			collectTimestamps: window.specified,
 			warnLargeCount:    true,
+			errOut:            ioStreams.err,
 		}
 		if window.specified {
 			opts.window = &window
@@ -287,7 +300,7 @@ func builtinOpen(_ *starlark.Thread, b *starlark.Builtin, args starlark.Tuple, k
 	default:
 		var sf *stackFile
 		if path == "-" {
-			res, err := parseStdin(allEventTypes())
+			res, err := parseStdin(ioStreams.in, allEventTypes())
 			if err != nil {
 				return nil, fmt.Errorf("open: %w", err)
 			}
@@ -334,22 +347,22 @@ func openProfileResult(parsed *parsedProfile, event, thread, path string) *starl
 	return newStarlarkProfile(sf, parsed, event, path)
 }
 
-func builtinEmit(_ *starlark.Thread, b *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
+func builtinEmit(thread *starlark.Thread, b *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
 	var stackVal *starlarkStack
 	if err := starlark.UnpackPositionalArgs(b.Name(), args, kwargs, 1, &stackVal); err != nil {
 		return nil, err
 	}
 	st := stackVal.st
-	fmt.Printf("%s%s %d\n", threadPrefix(st.thread), strings.Join(st.frames, ";"), st.count)
+	fmt.Fprintf(scriptIO(thread).out, "%s%s %d\n", threadPrefix(st.thread), strings.Join(st.frames, ";"), st.count)
 	return starlark.None, nil
 }
 
-func builtinEmitAll(_ *starlark.Thread, b *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
+func builtinEmitAll(thread *starlark.Thread, b *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
 	var profileVal *starlarkProfile
 	if err := starlark.UnpackPositionalArgs(b.Name(), args, kwargs, 1, &profileVal); err != nil {
 		return nil, err
 	}
-	cmdCollapse(profileVal.sf)
+	cmdCollapse(scriptIO(thread).out, profileVal.sf)
 	return starlark.None, nil
 }
 

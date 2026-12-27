@@ -2,12 +2,12 @@ package main
 
 import (
 	"fmt"
-	"os"
+	"io"
 
 	"github.com/spf13/cobra"
 )
 
-func newTreeCmd() *cobra.Command {
+func newTreeCmd(ioStreams appIO) *cobra.Command {
 	var shared sharedFlags
 	var method string
 	var depth int
@@ -18,7 +18,7 @@ func newTreeCmd() *cobra.Command {
 		Short: "Call tree descending from a method (optional -m; shows all if omitted)",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			pctx, err := preprocessProfile(shared.toOpts(args[0]))
+			pctx, err := preprocessProfile(ioStreams, shared.toOpts(args[0]))
 			if err != nil {
 				return err
 			}
@@ -28,7 +28,7 @@ func newTreeCmd() *cobra.Command {
 			} else if re != nil {
 				sf = sf.hideFrames(re)
 			}
-			cmdTree(sf, method, depth, minPct)
+			cmdTree(ioStreams.out, sf, method, depth, minPct)
 			return nil
 		},
 	}
@@ -40,11 +40,11 @@ func newTreeCmd() *cobra.Command {
 	return cmd
 }
 
-func cmdTree(sf *stackFile, method string, maxDepth int, minPct float64) {
+func cmdTree(w io.Writer, sf *stackFile, method string, maxDepth int, minPct float64) {
 	if sf.totalSamples == 0 {
-		fmt.Println("no samples (empty profile or all filtered out)")
+		fmt.Fprintln(w, "no samples (empty profile or all filtered out)")
 		return
 	}
 	pt := buildTreePT(sf, method)
-	pt.fprintTree(os.Stdout, sf, treeDisplayMethod(method), maxDepth, minPct, true)
+	pt.fprintTree(w, sf, treeDisplayMethod(method), maxDepth, minPct, true)
 }

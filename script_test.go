@@ -1,7 +1,9 @@
 package main
 
 import (
+	"bytes"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -17,24 +19,27 @@ func scriptFixture(name string) string {
 	return filepath.Join("testdata", name)
 }
 
+func runScriptCapture(code, filePath string, scriptArgs []string, timeout time.Duration, stdin io.Reader, extras ...extraPredeclared) (int, string, string) {
+	if stdin == nil {
+		stdin = strings.NewReader("")
+	}
+	var outBuf, errBuf bytes.Buffer
+	exitCode := runScript(appIO{in: stdin, out: &outBuf, err: &errBuf}, code, filePath, scriptArgs, timeout, extras...)
+	return exitCode, outBuf.String(), errBuf.String()
+}
+
 func mustRunScript(t *testing.T, code string, extras ...extraPredeclared) string {
 	t.Helper()
-	var exitCode int
-	out := captureOutput(func() {
-		exitCode = runScript(code, "", nil, testTimeout, extras...)
-	})
+	exitCode, out, stderr := runScriptCapture(code, "", nil, testTimeout, nil, extras...)
 	if exitCode != 0 {
-		t.Fatalf("expected exit 0, got %d (stdout: %q)", exitCode, out)
+		t.Fatalf("expected exit 0, got %d (stdout: %q, stderr: %q)", exitCode, out, stderr)
 	}
 	return out
 }
 
 func runScriptExpectCode(t *testing.T, code string, wantCode int, extras ...extraPredeclared) string {
 	t.Helper()
-	var exitCode int
-	stderr := captureStream(&os.Stderr, func() {
-		exitCode = runScript(code, "", nil, testTimeout, extras...)
-	})
+	exitCode, _, stderr := runScriptCapture(code, "", nil, testTimeout, nil, extras...)
 	if exitCode != wantCode {
 		t.Fatalf("expected exit %d, got %d (stderr: %q)", wantCode, exitCode, stderr)
 	}
@@ -43,10 +48,7 @@ func runScriptExpectCode(t *testing.T, code string, wantCode int, extras ...extr
 
 func runScriptExpectFail(t *testing.T, code string, extras ...extraPredeclared) string {
 	t.Helper()
-	var exitCode int
-	stderr := captureStream(&os.Stderr, func() {
-		exitCode = runScript(code, "", nil, testTimeout, extras...)
-	})
+	exitCode, _, stderr := runScriptCapture(code, "", nil, testTimeout, nil, extras...)
 	if exitCode == 0 {
 		t.Fatalf("expected non-zero exit code (stderr: %q)", stderr)
 	}
@@ -70,24 +72,20 @@ func TestScriptInlineFail(t *testing.T) {
 }
 
 func TestScriptInlineWarn(t *testing.T) {
-	stderr := captureStream(&os.Stderr, func() {
-		code := runScript(`warn("note")`, "", nil, testTimeout)
-		if code != 0 {
-			t.Fatalf("expected exit 0, got %d", code)
-		}
-	})
+	code, _, stderr := runScriptCapture(`warn("note")`, "", nil, testTimeout, nil)
+	if code != 0 {
+		t.Fatalf("expected exit 0, got %d", code)
+	}
 	if !strings.Contains(stderr, "note") {
 		t.Fatalf("expected stderr to contain 'note', got %q", stderr)
 	}
 }
 
 func TestScriptArgs(t *testing.T) {
-	out := captureOutput(func() {
-		code := runScript(`print(ARGS)`, "", []string{"a", "b", "c"}, testTimeout)
-		if code != 0 {
-			t.Fatalf("expected exit 0, got %d", code)
-		}
-	})
+	code, out, _ := runScriptCapture(`print(ARGS)`, "", []string{"a", "b", "c"}, testTimeout, nil)
+	if code != 0 {
+		t.Fatalf("expected exit 0, got %d", code)
+	}
 	if !strings.Contains(out, `"a"`) || !strings.Contains(out, `"b"`) || !strings.Contains(out, `"c"`) {
 		t.Fatalf("expected ARGS to contain a, b, c, got %q", out)
 	}
@@ -112,28 +110,24 @@ func TestScriptFile(t *testing.T) {
 	path := filepath.Join(dir, "test.star")
 	mustNoErr(t, os.WriteFile(path, []byte(`print("from file")`), 0644))
 
-	out := captureOutput(func() {
-		code := runScript("", path, nil, testTimeout)
-		if code != 0 {
-			t.Fatalf("expected exit 0, got %d", code)
-		}
-	})
+	code, out, _ := runScriptCapture("", path, nil, testTimeout, nil)
+	if code != 0 {
+		t.Fatalf("expected exit 0, got %d", code)
+	}
 	if !strings.Contains(out, "from file") {
 		t.Fatalf("expected 'from file', got %q", out)
 	}
 }
 
 func TestScriptTimeout(t *testing.T) {
-	stderr := captureStream(&os.Stderr, func() {
-		code := runScript(`
+	code, _, stderr := runScriptCapture(`
 x = 0
 while True:
     x += 1
-`, "", nil, 50*testTimeoutUnit)
-		if code == 0 {
-			t.Fatalf("expected non-zero exit code")
-		}
-	})
+`, "", nil, 50*testTimeoutUnit, nil)
+	if code == 0 {
+		t.Fatalf("expected non-zero exit code")
+	}
 	if !strings.Contains(stderr, "timed out") {
 		t.Fatalf("expected timeout error, got %q", stderr)
 	}
@@ -1452,15 +1446,10 @@ print(len(buckets))
 }
 
 func TestTimelineCollapsed(t *testing.T) {
-	stderr := captureStream(&os.Stderr, func() {
-		code := runScript(fmt.Sprintf(`
+	stderr := runScriptExpectFail(t, fmt.Sprintf(`
 p = open(%q)
 p.timeline()
-`, scriptFixture("perf.collapsed")), "", nil, testTimeout)
-		if code == 0 {
-			t.Fatal("expected non-zero exit for timeline on collapsed text")
-		}
-	})
+`, scriptFixture("perf.collapsed")))
 	if !strings.Contains(stderr, "requires JFR data") {
 		t.Fatalf("expected JFR requirement error, got stderr:\n%s", stderr)
 	}
@@ -2306,32 +2295,22 @@ print(len(buckets))
 }
 
 func TestTimelineNumericPositionalError(t *testing.T) {
-	stderr := captureStream(&os.Stderr, func() {
-		code := runScript(fmt.Sprintf(`
+	stderr := runScriptExpectFail(t, fmt.Sprintf(`
 p = open(%q)
 buckets = p.timeline(30)
 print(len(buckets))
-`, scriptFixture("cpu.jfr")), "", nil, testTimeout)
-		if code == 0 {
-			t.Fatal("expected error for positional numeric resolution")
-		}
-	})
+`, scriptFixture("cpu.jfr")))
 	if !strings.Contains(stderr, "keyword") {
 		t.Errorf("error should mention 'keyword', got: %q", stderr)
 	}
 }
 
 func TestTimelineResolutionBadType(t *testing.T) {
-	stderr := captureStream(&os.Stderr, func() {
-		code := runScript(fmt.Sprintf(`
+	stderr := runScriptExpectFail(t, fmt.Sprintf(`
 p = open(%q)
 buckets = p.timeline(resolution=True)
 print(len(buckets))
-`, scriptFixture("cpu.jfr")), "", nil, testTimeout)
-		if code == 0 {
-			t.Fatal("expected error for bool resolution")
-		}
-	})
+`, scriptFixture("cpu.jfr")))
 	if !strings.Contains(stderr, "must be string, int, or float") {
 		t.Errorf("error should mention type constraint, got: %q", stderr)
 	}
@@ -3565,20 +3544,15 @@ p.timeline(resolution="1s", buckets=10)
 // TestPctOfZeroTotalScript — Method.self_pct / total_pct / Thread.pct return 0 on empty profile
 
 func TestPctOfZeroTotalScript(t *testing.T) {
-	out := captureOutput(func() {
-		sf := &stackFile{} // zero totalSamples
-		p := newStarlarkProfile(sf, nil, "cpu", "empty")
-		code := runScript(`
+	sf := &stackFile{} // zero totalSamples
+	p := newStarlarkProfile(sf, nil, "cpu", "empty")
+	out := mustRunScript(t, `
 methods = p.hot()
 if len(methods) > 0:
     print("unexpected methods")
 else:
     print("ok")
-`, "", nil, testTimeout, withPredeclared("p", p))
-		if code != 0 {
-			t.Fatalf("expected exit 0, got %d", code)
-		}
-	})
+`, withPredeclared("p", p))
 	if strings.TrimSpace(out) != "ok" {
 		t.Fatalf("expected 'ok', got %q", out)
 	}
@@ -3592,18 +3566,13 @@ func TestMethodPctZeroTotal(t *testing.T) {
 		},
 		totalSamples: 0,
 	}
-	out := captureOutput(func() {
-		p := newStarlarkProfile(sf, nil, "cpu", "test")
-		code := runScript(`
+	p := newStarlarkProfile(sf, nil, "cpu", "test")
+	out := mustRunScript(t, `
 methods = p.hot()
 for m in methods:
     print(m.self_pct)
     print(m.total_pct)
-`, "", nil, testTimeout, withPredeclared("p", p))
-		if code != 0 {
-			t.Fatalf("expected exit 0, got %d", code)
-		}
-	})
+`, withPredeclared("p", p))
 	for _, line := range strings.Split(strings.TrimSpace(out), "\n") {
 		line = strings.TrimSpace(line)
 		if line == "" {
@@ -3622,17 +3591,12 @@ func TestThreadPctZeroTotal(t *testing.T) {
 		},
 		totalSamples: 0,
 	}
-	out := captureOutput(func() {
-		p := newStarlarkProfile(sf, nil, "cpu", "test")
-		code := runScript(`
+	p := newStarlarkProfile(sf, nil, "cpu", "test")
+	out := mustRunScript(t, `
 threads = p.threads()
 for th in threads:
     print(th.pct)
-`, "", nil, testTimeout, withPredeclared("p", p))
-		if code != 0 {
-			t.Fatalf("expected exit 0, got %d", code)
-		}
-	})
+`, withPredeclared("p", p))
 	for _, line := range strings.Split(strings.TrimSpace(out), "\n") {
 		line = strings.TrimSpace(line)
 		if line == "" {
@@ -3677,20 +3641,10 @@ func TestScriptOpenBranchMissesCpuFails(t *testing.T) {
 }
 
 func TestScriptOpenCollapsedStdinRejectsUnknownEvent(t *testing.T) {
-	// Swap os.Stdin to pipe in collapsed text, then open("-", event="bogus").
-	r, w, err := os.Pipe()
-	if err != nil {
-		t.Fatalf("os.Pipe: %v", err)
+	code, _, stderr := runScriptCapture(`p = open("-", event="bogus")`, "", nil, testTimeout, strings.NewReader("A;B;C 10\n"))
+	if code == 0 {
+		t.Fatalf("expected non-zero exit code (stderr: %q)", stderr)
 	}
-	fmt.Fprintln(w, "A;B;C 10")
-	w.Close()
-
-	origStdin := os.Stdin
-	os.Stdin = r
-	defer func() { os.Stdin = origStdin }()
-
-	stderr := runScriptExpectFail(t, `p = open("-", event="bogus")`)
-	r.Close()
 	if !strings.Contains(stderr, "unknown event type") {
 		t.Errorf("expected 'unknown event type' error, got: %s", stderr)
 	}

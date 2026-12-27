@@ -225,6 +225,13 @@ type parseOpts struct {
 	warnLargeCount    bool            // when true, warn if >10M events
 	collectSpans      bool            // collect profiler.Span events into parsedProfile.spans
 	spanFilter        *spanFilter     // when set, keep only samples inside matching spans (implies collectTimestamps)
+	errOut            io.Writer       // destination for parser warnings (nil suppresses warnings)
+}
+
+func warnf(w io.Writer, format string, args ...any) {
+	if w != nil {
+		fmt.Fprintf(w, format, args...)
+	}
 }
 
 type parsedProfile struct {
@@ -375,7 +382,7 @@ const jfrChunkMagic = 0x464c5200
 
 // scanChunkHeaders reads 68-byte chunk headers linked by Size to determine
 // originNanos (first chunk StartNanos) and spanNanos (max end - origin).
-func scanChunkHeaders(buf []byte) (originNanos int64, spanNanos int64, err error) {
+func scanChunkHeaders(buf []byte, errOut io.Writer) (originNanos int64, spanNanos int64, err error) {
 	pos := 0
 	chunks := 0
 	var origin uint64
@@ -387,7 +394,7 @@ func scanChunkHeaders(buf []byte) (originNanos int64, spanNanos int64, err error
 			if chunks == 0 {
 				return 0, 0, fmt.Errorf("no valid JFR chunk header found")
 			}
-			fmt.Fprintf(os.Stderr, "warning: truncated chunk header scan at offset %d; timeline span may be incomplete\n", pos)
+			warnf(errOut, "warning: truncated chunk header scan at offset %d; timeline span may be incomplete\n", pos)
 			break
 		}
 		size64 := int64(binary.BigEndian.Uint64(buf[pos+8:]))
@@ -404,7 +411,7 @@ func scanChunkHeaders(buf []byte) (originNanos int64, spanNanos int64, err error
 		chunks++
 
 		if size64 <= 0 || size64 > int64(len(buf))-int64(pos) {
-			fmt.Fprintf(os.Stderr, "warning: truncated chunk header scan at offset %d; timeline span may be incomplete\n", pos)
+			warnf(errOut, "warning: truncated chunk header scan at offset %d; timeline span may be incomplete\n", pos)
 			break
 		}
 		pos += int(size64)
@@ -509,9 +516,9 @@ func parseJFRData(path string, stackEvents map[string]struct{}, opts parseOpts) 
 	}
 
 	// Scan chunk headers for origin/span before event parsing.
-	originNanos, spanNanos, scanErr := scanChunkHeaders(buf)
+	originNanos, spanNanos, scanErr := scanChunkHeaders(buf, opts.errOut)
 	if scanErr != nil {
-		fmt.Fprintf(os.Stderr, "warning: %v; timeline data may be unavailable\n", scanErr)
+		warnf(opts.errOut, "warning: %v; timeline data may be unavailable\n", scanErr)
 	}
 
 	users := newUserCollector(opts)
@@ -691,7 +698,7 @@ func parseJFRData(path string, stackEvents map[string]struct{}, opts parseOpts) 
 			total += len(events)
 		}
 		if total > 10_000_000 {
-			fmt.Fprintf(os.Stderr, "warning: %d events collected; consider using --from/--to to narrow the time window\n", total)
+			warnf(opts.errOut, "warning: %d events collected; consider using --from/--to to narrow the time window\n", total)
 		}
 	}
 
@@ -939,10 +946,10 @@ func detectFormat(path string) profileFormat {
 
 // parseStructuredProfile dispatches to the appropriate parser for JFR or pprof.
 // Returns (nil, nil) for collapsed text format.
-func parseStructuredProfile(path string, stackEvents map[string]struct{}) (*parsedProfile, error) {
+func parseStructuredProfile(path string, stackEvents map[string]struct{}, errOut io.Writer) (*parsedProfile, error) {
 	switch detectFormat(path) {
 	case formatJFR:
-		return parseJFRData(path, stackEvents, parseOpts{})
+		return parseJFRData(path, stackEvents, parseOpts{errOut: errOut})
 	case formatPprof:
 		return parsePprofData(path, stackEvents)
 	default:
@@ -952,7 +959,7 @@ func parseStructuredProfile(path string, stackEvents map[string]struct{}) (*pars
 
 func openInput(path, eventType string) (sf *stackFile, hasMetadata bool, err error) {
 	if detectFormat(path) != formatCollapsed {
-		parsed, err := parseStructuredProfile(path, singleEventType(eventType))
+		parsed, err := parseStructuredProfile(path, singleEventType(eventType), nil)
 		if err != nil {
 			return nil, true, err
 		}
@@ -977,13 +984,13 @@ type stdinResult struct {
 	sf     *stackFile     // non-nil when stdin contained collapsed text
 }
 
-// parseStdin reads all of stdin and auto-detects the format.
+// parseStdin reads all of r and auto-detects the format.
 // Binary content (gzip or raw protobuf) → pprof; printable text → collapsed.
 // When data looks binary but pprof parsing fails AND the data is valid UTF-8,
 // we fall back to collapsed (handles non-ASCII method names like café).
 // Invalid UTF-8 that also fails pprof is genuinely corrupt — we surface the error.
-func parseStdin(stackEvents map[string]struct{}) (stdinResult, error) {
-	data, err := io.ReadAll(os.Stdin)
+func parseStdin(r io.Reader, stackEvents map[string]struct{}) (stdinResult, error) {
+	data, err := io.ReadAll(r)
 	if err != nil {
 		return stdinResult{}, err
 	}

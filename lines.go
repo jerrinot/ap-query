@@ -2,13 +2,13 @@ package main
 
 import (
 	"fmt"
-	"os"
+	"io"
 	"sort"
 
 	"github.com/spf13/cobra"
 )
 
-func newLinesCmd() *cobra.Command {
+func newLinesCmd(ioStreams appIO) *cobra.Command {
 	var shared sharedFlags
 	var method string
 	var top int
@@ -21,11 +21,11 @@ func newLinesCmd() *cobra.Command {
 			if method == "" {
 				return fmt.Errorf("-m/--method required")
 			}
-			pctx, err := preprocessProfile(shared.toOpts(args[0]))
+			pctx, err := preprocessProfile(ioStreams, shared.toOpts(args[0]))
 			if err != nil {
 				return err
 			}
-			return cmdLines(pctx.sf, method, top, fqn)
+			return cmdLines(ioStreams.out, pctx.sf, method, top, fqn)
 		},
 	}
 	shared.register(cmd)
@@ -97,9 +97,9 @@ func computeLines(sf *stackFile, method string, top int, fqn bool) (result []lin
 	return ranked, true
 }
 
-func cmdLines(sf *stackFile, method string, top int, fqn bool) error {
+func cmdLines(w io.Writer, sf *stackFile, method string, top int, fqn bool) error {
 	if sf.totalSamples == 0 {
-		fmt.Println("no samples (empty profile or all filtered out)")
+		fmt.Fprintln(w, "no samples (empty profile or all filtered out)")
 		return nil
 	}
 	ranked, hasMethod := computeLines(sf, method, top, fqn)
@@ -107,15 +107,15 @@ func cmdLines(sf *stackFile, method string, top int, fqn bool) error {
 		if hasMethod {
 			return fmt.Errorf("no line info for frames matching '%s'", method)
 		}
-		noMatchMessage(os.Stdout, sf, method)
+		noMatchMessage(w, sf, method)
 		return nil
 	}
 
-	fmt.Printf("%-40s %9s %7s\n", "SOURCE:LINE", "SAMPLES", "PCT")
+	fmt.Fprintf(w, "%-40s %9s %7s\n", "SOURCE:LINE", "SAMPLES", "PCT")
 	for _, e := range ranked {
 		pct := pctOf(e.samples, sf.totalSamples)
 		loc := fmt.Sprintf("%s:%d", e.name, e.line)
-		fmt.Printf("%-40s %9d %6.1f%%\n", loc, e.samples, pct)
+		fmt.Fprintf(w, "%-40s %9d %6.1f%%\n", loc, e.samples, pct)
 	}
 	return nil
 }

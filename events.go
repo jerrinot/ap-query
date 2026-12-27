@@ -6,22 +6,23 @@ import (
 	"github.com/spf13/cobra"
 )
 
-func newEventsCmd() *cobra.Command {
+func newEventsCmd(ioStreams appIO) *cobra.Command {
 	return &cobra.Command{
 		Use:   "events <file>",
 		Short: "List event types in a JFR or pprof file",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			return cmdEvents(args[0])
+			return cmdEvents(ioStreams, args[0])
 		},
 	}
 }
 
-func cmdEvents(path string) error {
+func cmdEvents(ioStreams appIO, path string) error {
+	ioStreams = ioStreams.withDefaults()
 	var parsed *parsedProfile
 	var err error
 	if path == "-" {
-		res, err := parseStdin(nil)
+		res, err := parseStdin(ioStreams.in, nil)
 		if err != nil {
 			return err
 		}
@@ -31,9 +32,9 @@ func cmdEvents(path string) error {
 		parsed = res.parsed
 	} else {
 		if detectFormat(path) == formatJFR {
-			parsed, err = parseJFRData(path, nil, parseOpts{countUsers: true})
+			parsed, err = parseJFRData(path, nil, parseOpts{countUsers: true, errOut: ioStreams.err})
 		} else {
-			parsed, err = parseStructuredProfile(path, nil)
+			parsed, err = parseStructuredProfile(path, nil, ioStreams.err)
 		}
 		if err != nil {
 			return err
@@ -43,23 +44,23 @@ func cmdEvents(path string) error {
 		return fmt.Errorf("events command requires a JFR or pprof file")
 	}
 	if len(parsed.eventCounts) > 0 {
-		fmt.Printf("%-10s %9s\n", "EVENT", "SAMPLES")
+		fmt.Fprintf(ioStreams.out, "%-10s %9s\n", "EVENT", "SAMPLES")
 		total := 0
 		for _, e := range sortEventCounts(parsed.eventCounts) {
-			fmt.Printf("%-10s %9d\n", e.name, e.samples)
+			fmt.Fprintf(ioStreams.out, "%-10s %9d\n", e.name, e.samples)
 			total += e.samples
 		}
-		fmt.Printf("%-10s %9d\n", "total", total)
+		fmt.Fprintf(ioStreams.out, "%-10s %9d\n", "total", total)
 		if len(parsed.userCounts) > 0 {
-			fmt.Println()
+			fmt.Fprintln(ioStreams.out)
 		}
 	} else if len(parsed.userCounts) == 0 {
-		fmt.Println("no supported events found")
+		fmt.Fprintln(ioStreams.out, "no supported events found")
 	}
 	if len(parsed.userCounts) > 0 {
-		fmt.Printf("%-24s %9s\n", "USER EVENT", "COUNT")
+		fmt.Fprintf(ioStreams.out, "%-24s %9s\n", "USER EVENT", "COUNT")
 		for _, e := range sortEventCounts(parsed.userCounts) {
-			fmt.Printf("%-24s %9d\n", displayUserText(e.name), e.samples)
+			fmt.Fprintf(ioStreams.out, "%-24s %9d\n", displayUserText(e.name), e.samples)
 		}
 	}
 	return nil

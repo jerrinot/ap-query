@@ -1,14 +1,10 @@
 package main
 
 import (
-	"os"
+	"bytes"
 	"strings"
 	"testing"
 )
-
-func captureStderr(f func()) string {
-	return captureStream(&os.Stderr, f)
-}
 
 func TestResolveEventTypeSingleAutoSelect(t *testing.T) {
 	got, reason := resolveEventType("cpu", false, map[string]int{"wall": 11})
@@ -96,9 +92,9 @@ func TestResolveEventTypeForDiffOneSidedMetadataKeepsRequested(t *testing.T) {
 }
 
 func TestPrintEventSelectionForSingle(t *testing.T) {
-	out := captureStderr(func() {
-		printEventSelectionForSingle("cpu", eventReasonDefaultPresent, map[string]int{"cpu": 200, "wall": 50, "alloc": 20})
-	})
+	var buf bytes.Buffer
+	printEventSelectionForSingle(&buf, "cpu", eventReasonDefaultPresent, map[string]int{"cpu": 200, "wall": 50, "alloc": 20})
+	out := buf.String()
 
 	if !strings.Contains(out, "Event: cpu (default present)") {
 		t.Fatalf("missing event line: %q", out)
@@ -109,14 +105,15 @@ func TestPrintEventSelectionForSingle(t *testing.T) {
 }
 
 func TestPrintEventSelectionForDiff(t *testing.T) {
-	out := captureStderr(func() {
-		printEventSelectionForDiff(
-			"cpu",
-			eventReasonDiffNoCommonFallback,
-			map[string]int{"wall": 30, "alloc": 10},
-			map[string]int{"cpu": 20, "lock": 7},
-		)
-	})
+	var buf bytes.Buffer
+	printEventSelectionForDiff(
+		&buf,
+		"cpu",
+		eventReasonDiffNoCommonFallback,
+		map[string]int{"wall": 30, "alloc": 10},
+		map[string]int{"cpu": 20, "lock": 7},
+	)
+	out := buf.String()
 
 	if !strings.Contains(out, "Event: cpu (no common event; dominant fallback)") {
 		t.Fatalf("missing event line: %q", out)
@@ -133,14 +130,15 @@ func TestPrintEventSelectionForDiff(t *testing.T) {
 }
 
 func TestPrintEventSelectionForDiffOneSidedWarning(t *testing.T) {
-	out := captureStderr(func() {
-		printEventSelectionForDiff(
-			"cpu",
-			eventReasonDiffOneSidedMetadata,
-			map[string]int{"wall": 30},
-			nil,
-		)
-	})
+	var buf bytes.Buffer
+	printEventSelectionForDiff(
+		&buf,
+		"cpu",
+		eventReasonDiffOneSidedMetadata,
+		map[string]int{"wall": 30},
+		nil,
+	)
+	out := buf.String()
 
 	if !strings.Contains(out, "Event: cpu (single-sided metadata; kept requested)") {
 		t.Fatalf("missing event line: %q", out)
@@ -207,9 +205,9 @@ func TestJFRTraceAutoSelectSingleEvent(t *testing.T) {
 	if err != nil {
 		t.Fatalf("openInput: %v", err)
 	}
-	out := captureOutput(func() {
-		cmdTrace(sf, "Workload.cpuWork", 0.5, false)
-	})
+	var buf bytes.Buffer
+	cmdTrace(&buf, sf, "Workload.cpuWork", 0.5, false)
+	out := buf.String()
 	if !strings.Contains(out, "Hottest leaf:") {
 		t.Fatalf("expected trace output for wall.jfr auto-select, got:\n%s", out)
 	}

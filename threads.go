@@ -2,12 +2,13 @@ package main
 
 import (
 	"fmt"
+	"io"
 	"sort"
 
 	"github.com/spf13/cobra"
 )
 
-func newThreadsCmd() *cobra.Command {
+func newThreadsCmd(ioStreams appIO) *cobra.Command {
 	var shared sharedFlags
 	var top int
 	var group bool
@@ -16,11 +17,11 @@ func newThreadsCmd() *cobra.Command {
 		Short: "Thread sample distribution",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			pctx, err := preprocessProfile(shared.toOpts(args[0]))
+			pctx, err := preprocessProfile(ioStreams, shared.toOpts(args[0]))
 			if err != nil {
 				return err
 			}
-			cmdThreads(pctx.sf, top, group)
+			cmdThreads(ioStreams.out, pctx.sf, top, group)
 			return nil
 		},
 	}
@@ -195,11 +196,11 @@ func groupThreads(entries []threadEntry) []threadGroupEntry {
 	return groupThreadsWith(entries, assignGroups(entries))
 }
 
-func cmdThreads(sf *stackFile, top int, group bool) {
+func cmdThreads(w io.Writer, sf *stackFile, top int, group bool) {
 	ranked, noThread, hasThread := computeThreads(sf)
 	if !hasThread {
 		if sf.totalSamples > 0 {
-			fmt.Println("no thread info in this file")
+			fmt.Fprintln(w, "no thread info in this file")
 		}
 		return
 	}
@@ -207,22 +208,22 @@ func cmdThreads(sf *stackFile, top int, group bool) {
 	if group {
 		groups := groupThreads(ranked)
 		groups = groups[:truncate(len(groups), top)]
-		fmt.Printf("%-30s %9s %7s\n", "GROUP", "SAMPLES", "PCT")
+		fmt.Fprintf(w, "%-30s %9s %7s\n", "GROUP", "SAMPLES", "PCT")
 		for _, g := range groups {
 			label := g.name
 			if g.threads > 1 {
 				label = fmt.Sprintf("%s (%d threads)", g.name, g.threads)
 			}
-			fmt.Printf("%-30s %9d %6.1f%%\n", label, g.samples, pctOf(g.samples, sf.totalSamples))
+			fmt.Fprintf(w, "%-30s %9d %6.1f%%\n", label, g.samples, pctOf(g.samples, sf.totalSamples))
 		}
 	} else {
 		ranked = ranked[:truncate(len(ranked), top)]
-		fmt.Printf("%-30s %9s %7s\n", "THREAD", "SAMPLES", "PCT")
+		fmt.Fprintf(w, "%-30s %9s %7s\n", "THREAD", "SAMPLES", "PCT")
 		for _, e := range ranked {
-			fmt.Printf("%-30s %9d %6.1f%%\n", e.name, e.samples, pctOf(e.samples, sf.totalSamples))
+			fmt.Fprintf(w, "%-30s %9d %6.1f%%\n", e.name, e.samples, pctOf(e.samples, sf.totalSamples))
 		}
 	}
 	if noThread > 0 {
-		fmt.Printf("%-30s %9d %6.1f%%\n", "(no thread info)", noThread, pctOf(noThread, sf.totalSamples))
+		fmt.Fprintf(w, "%-30s %9d %6.1f%%\n", "(no thread info)", noThread, pctOf(noThread, sf.totalSamples))
 	}
 }

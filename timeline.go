@@ -2,8 +2,8 @@ package main
 
 import (
 	"fmt"
+	"io"
 	"math"
-	"os"
 	"regexp"
 	"slices"
 	"sort"
@@ -39,7 +39,7 @@ type timelineCompareOpts struct {
 	overlays   []string
 }
 
-func newTimelineCmd() *cobra.Command {
+func newTimelineCmd(ioStreams appIO) *cobra.Command {
 	var shared sharedFlags
 	var overlays []string
 	var buckets int
@@ -92,7 +92,7 @@ func newTimelineCmd() *cobra.Command {
 			opts.skipStackFilters = true
 			opts.quietEventSelection = true
 			opts.quietWindow = true
-			pctx, err := preprocessProfile(opts)
+			pctx, err := preprocessProfile(ioStreams, opts)
 			if err != nil {
 				return err
 			}
@@ -109,7 +109,7 @@ func newTimelineCmd() *cobra.Command {
 			}
 			win := &durationWindow{fromNanos: pctx.fromNanos, toNanos: pctx.toNanos}
 			if compareEnabled {
-				return cmdTimelineCompare(pctx.parsed, timelineCompareOpts{
+				return cmdTimelineCompare(ioStreams, pctx.parsed, timelineCompareOpts{
 					leftEvent:  compareLeft,
 					rightEvent: compareRight,
 					buckets:    buckets,
@@ -124,7 +124,7 @@ func newTimelineCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			return cmdTimeline(pctx.parsed, timelineOpts{
+			return cmdTimeline(ioStreams, pctx.parsed, timelineOpts{
 				eventType:  pctx.eventType,
 				buckets:    buckets,
 				resolution: resolution,
@@ -250,7 +250,7 @@ func (b bucketRange) label() string {
 	return formatTimelineTimestamp(b.startNanos, b.width) + "-" + formatTimelineTimestamp(end, b.width)
 }
 
-func filterTimedEventsWithReport(events []timedEvent, noIdle bool, thread, label string) []timedEvent {
+func filterTimedEventsWithReport(errOut io.Writer, events []timedEvent, noIdle bool, thread, label string) []timedEvent {
 	suffix := ""
 	if label != "" {
 		suffix = " (" + label + ")"
@@ -260,7 +260,7 @@ func filterTimedEventsWithReport(events []timedEvent, noIdle bool, thread, label
 		events = filterIdleEvents(events)
 		after := sumEventWeights(events)
 		if before > 0 {
-			fmt.Fprintf(os.Stderr, "Idle filter%s: %d/%d samples remain (%.1f%% idle removed)\n",
+			fmt.Fprintf(errOut, "Idle filter%s: %d/%d samples remain (%.1f%% idle removed)\n",
 				suffix, after, before, pctOf(before-after, before))
 		}
 	}
@@ -269,7 +269,7 @@ func filterTimedEventsWithReport(events []timedEvent, noIdle bool, thread, label
 		events = filterEventsByThread(events, thread)
 		after := sumEventWeights(events)
 		if before > 0 {
-			fmt.Fprintf(os.Stderr, "Thread filter%s: %s — %d/%d samples (%.1f%%)\n",
+			fmt.Fprintf(errOut, "Thread filter%s: %s — %d/%d samples (%.1f%%)\n",
 				suffix, thread, after, before, pctOf(after, before))
 		}
 	}
@@ -294,12 +294,13 @@ func hideFramesInTimedEvents(events []timedEvent, hide *regexp.Regexp) []timedEv
 
 const maxTimelineBuckets = 10_000
 
-func cmdTimeline(parsed *parsedProfile, opts timelineOpts) error {
+func cmdTimeline(ioStreams appIO, parsed *parsedProfile, opts timelineOpts) error {
+	ioStreams = ioStreams.withDefaults()
 	fromNanos, toNanos := opts.window.bounds()
 	events := parsed.timedEvents[opts.eventType]
 	bucketOrigin, bucketSpan := resolveBucketRange(fromNanos, toNanos, parsed.spanNanos, events)
 
-	events = filterTimedEventsWithReport(events, opts.noIdle, opts.thread, "")
+	events = filterTimedEventsWithReport(ioStreams.err, events, opts.noIdle, opts.thread, "")
 	if opts.hide != nil {
 		events = hideFramesInTimedEvents(events, opts.hide)
 	}
@@ -326,7 +327,7 @@ func cmdTimeline(parsed *parsedProfile, opts timelineOpts) error {
 		return fmt.Errorf("--pct requires --method")
 	}
 	if opts.method != "" && matchedWeight == 0 && len(opts.overlays) == 0 {
-		noMatchMessage(os.Stdout, stackFileFromEvents(preMethodEvents), opts.method)
+		noMatchMessage(ioStreams.out, stackFileFromEvents(preMethodEvents), opts.method)
 		return nil
 	}
 
@@ -403,8 +404,8 @@ func cmdTimeline(parsed *parsedProfile, opts timelineOpts) error {
 	} else {
 		header += fmt.Sprintf("  Total: %d", matchedWeight)
 	}
-	fmt.Println(header)
-	fmt.Println()
+	fmt.Fprintln(ioStreams.out, header)
+	fmt.Fprintln(ioStreams.out)
 
 	// Peak threshold (>2x median) is computed across all buckets.
 	sortedCounts := slices.Clone(bucketCounts)
@@ -426,9 +427,9 @@ func cmdTimeline(parsed *parsedProfile, opts timelineOpts) error {
 		valueCol = "    Pct"
 	}
 	if opts.topMethod {
-		fmt.Printf("%-17s %7s%s  %-40s  %s\n", "Time", valueCol, overlay.header(), "", "Hot Method (self)")
+		fmt.Fprintf(ioStreams.out, "%-17s %7s%s  %-40s  %s\n", "Time", valueCol, overlay.header(), "", "Hot Method (self)")
 	} else {
-		fmt.Printf("%-17s %7s%s\n", "Time", valueCol, overlay.header())
+		fmt.Fprintf(ioStreams.out, "%-17s %7s%s\n", "Time", valueCol, overlay.header())
 	}
 
 	const barWidth = 40
@@ -483,15 +484,16 @@ func cmdTimeline(parsed *parsedProfile, opts timelineOpts) error {
 		}
 
 		if opts.topMethod {
-			fmt.Printf("%-17s %s%s  %-40s%s%s\n", timeLabel, valueStr, overlay.row(i), bar, topMethodStr, peak)
+			fmt.Fprintf(ioStreams.out, "%-17s %s%s  %-40s%s%s\n", timeLabel, valueStr, overlay.row(i), bar, topMethodStr, peak)
 		} else {
-			fmt.Printf("%-17s %s%s  %s%s\n", timeLabel, valueStr, overlay.row(i), bar, peak)
+			fmt.Fprintf(ioStreams.out, "%-17s %s%s  %s%s\n", timeLabel, valueStr, overlay.row(i), bar, peak)
 		}
 	}
 	return nil
 }
 
-func cmdTimelineCompare(parsed *parsedProfile, opts timelineCompareOpts) error {
+func cmdTimelineCompare(ioStreams appIO, parsed *parsedProfile, opts timelineCompareOpts) error {
+	ioStreams = ioStreams.withDefaults()
 	if parsed == nil {
 		return fmt.Errorf("timeline compare requires parsed profile data")
 	}
@@ -511,8 +513,8 @@ func cmdTimelineCompare(parsed *parsedProfile, opts timelineCompareOpts) error {
 	rangeEvents = append(rangeEvents, rightEvents...)
 	bucketOrigin, bucketSpan := resolveBucketRange(fromNanos, toNanos, parsed.spanNanos, rangeEvents)
 
-	leftEvents = filterTimedEventsWithReport(leftEvents, opts.noIdle, opts.thread, opts.leftEvent)
-	rightEvents = filterTimedEventsWithReport(rightEvents, opts.noIdle, opts.thread, opts.rightEvent)
+	leftEvents = filterTimedEventsWithReport(ioStreams.err, leftEvents, opts.noIdle, opts.thread, opts.leftEvent)
+	rightEvents = filterTimedEventsWithReport(ioStreams.err, rightEvents, opts.noIdle, opts.thread, opts.rightEvent)
 
 	numBuckets, bucketWidth, err := computeBucketWidth(bucketSpan, opts.buckets, opts.resolution)
 	if err != nil {
@@ -543,9 +545,9 @@ func cmdTimelineCompare(parsed *parsedProfile, opts timelineCompareOpts) error {
 		rightTotal += rightEvents[i].weight
 	}
 
-	fmt.Printf("Duration: %s  Buckets: %d (%s each)  Compare: cpu/wall  Total: cpu=%d wall=%d\n\n",
+	fmt.Fprintf(ioStreams.out, "Duration: %s  Buckets: %d (%s each)  Compare: cpu/wall  Total: cpu=%d wall=%d\n\n",
 		formatDuration(bucketSpan), numBuckets, formatBucketWidth(bucketWidth), leftTotal, rightTotal)
-	fmt.Printf("%-17s %8s %8s %9s%s\n", "Time", "CPU", "WALL", "CPU/WALL", overlay.header())
+	fmt.Fprintf(ioStreams.out, "%-17s %8s %8s %9s%s\n", "Time", "CPU", "WALL", "CPU/WALL", overlay.header())
 
 	for i := range numBuckets {
 		timeLabel := timelineBucketRange(bucketOrigin, bucketSpan, bucketWidth, i, numBuckets).label()
@@ -559,7 +561,7 @@ func cmdTimelineCompare(parsed *parsedProfile, opts timelineCompareOpts) error {
 		} else {
 			ratio = fmt.Sprintf("%.2f", float64(cpuCount)/float64(wallCount))
 		}
-		fmt.Printf("%-17s %8d %8d %9s%s\n", timeLabel, cpuCount, wallCount, ratio, overlay.row(i))
+		fmt.Fprintf(ioStreams.out, "%-17s %8d %8d %9s%s\n", timeLabel, cpuCount, wallCount, ratio, overlay.row(i))
 	}
 	return nil
 }

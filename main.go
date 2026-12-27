@@ -30,6 +30,31 @@ import (
 
 var version = "dev"
 
+// appIO carries the standard streams for a CLI invocation so commands never
+// couple directly to global os.Stdin/os.Stdout/os.Stderr.
+type appIO struct {
+	in  io.Reader
+	out io.Writer
+	err io.Writer
+}
+
+func stdIO() appIO {
+	return appIO{in: os.Stdin, out: os.Stdout, err: os.Stderr}
+}
+
+func (a appIO) withDefaults() appIO {
+	if a.in == nil {
+		a.in = strings.NewReader("")
+	}
+	if a.out == nil {
+		a.out = io.Discard
+	}
+	if a.err == nil {
+		a.err = io.Discard
+	}
+	return a
+}
+
 // exitError lets subcommands request a specific exit status (e.g. script fail=1, error=2)
 // without calling os.Exit directly.
 type exitError struct {
@@ -78,7 +103,8 @@ type preprocessOpts struct {
 	path                string
 }
 
-func preprocessProfile(opts preprocessOpts) (*profileContext, error) {
+func preprocessProfile(ioStreams appIO, opts preprocessOpts) (*profileContext, error) {
+	ioStreams = ioStreams.withDefaults()
 	eventExplicit := opts.eventFlag != ""
 	eventType := opts.eventFlag
 	if eventType == "" {
@@ -128,7 +154,7 @@ func preprocessProfile(opts preprocessOpts) (*profileContext, error) {
 	}
 
 	if needTimed && format != formatJFR {
-		fmt.Fprintln(os.Stderr, "warning: --from/--to ignored for non-JFR input (no timestamps)")
+		fmt.Fprintln(ioStreams.err, "warning: --from/--to ignored for non-JFR input (no timestamps)")
 		needTimed = false
 		fromNanos = -1
 		toNanos = -1
@@ -154,6 +180,7 @@ func preprocessProfile(opts preprocessOpts) (*profileContext, error) {
 			during:         during,
 			countUsers:     opts.countUsers,
 			userTypes:      opts.overlays,
+			errOut:         ioStreams.err,
 		}
 		if needTimed {
 			po.collectTimestamps = true
@@ -165,10 +192,10 @@ func preprocessProfile(opts preprocessOpts) (*profileContext, error) {
 		}
 
 		if spanFilter != nil && !parsed.spanEventSeen {
-			fmt.Fprintln(os.Stderr, "warning: recording has no profiler.Span events (needs async-profiler 4.5+ and an instrumented application); result will be empty")
+			fmt.Fprintln(ioStreams.err, "warning: recording has no profiler.Span events (needs async-profiler 4.5+ and an instrumented application); result will be empty")
 		}
 		if fromNanos >= 0 && parsed.spanNanos > 0 && fromNanos >= parsed.spanNanos {
-			fmt.Fprintf(os.Stderr, "warning: --from %s is beyond recording duration (%s); result will be empty\n",
+			fmt.Fprintf(ioStreams.err, "warning: --from %s is beyond recording duration (%s); result will be empty\n",
 				opts.fromStr, formatDuration(parsed.spanNanos))
 			fromNanos = parsed.spanNanos
 		}
@@ -182,7 +209,7 @@ func preprocessProfile(opts preprocessOpts) (*profileContext, error) {
 		}
 	default:
 		if path == "-" {
-			res, err := parseStdin(eventsToParse)
+			res, err := parseStdin(ioStreams.in, eventsToParse)
 			if err != nil {
 				return nil, err
 			}
@@ -230,7 +257,7 @@ func preprocessProfile(opts preprocessOpts) (*profileContext, error) {
 		totalBefore := sf.totalSamples
 		sf = sf.filterByThread(opts.thread)
 		if totalBefore > 0 {
-			fmt.Fprintf(os.Stderr, "Thread filter: %s — %d/%d samples (%.1f%%)\n",
+			fmt.Fprintf(ioStreams.err, "Thread filter: %s — %d/%d samples (%.1f%%)\n",
 				opts.thread, sf.totalSamples, totalBefore, pctOf(sf.totalSamples, totalBefore))
 		}
 	}
@@ -239,33 +266,33 @@ func preprocessProfile(opts preprocessOpts) (*profileContext, error) {
 		totalBefore := sf.totalSamples
 		sf = sf.filterIdle()
 		if totalBefore > 0 {
-			fmt.Fprintf(os.Stderr, "Idle filter: %d/%d samples remain (%.1f%% idle removed)\n",
+			fmt.Fprintf(ioStreams.err, "Idle filter: %d/%d samples remain (%.1f%% idle removed)\n",
 				sf.totalSamples, totalBefore, pctOf(totalBefore-sf.totalSamples, totalBefore))
 		}
 	}
 
 	if hasMetadata && !opts.quietEventSelection {
-		printEventSelectionForSingle(eventType, eventReason, eventCounts)
+		printEventSelectionForSingle(ioStreams.err, eventType, eventReason, eventCounts)
 	}
 
 	if spanFilter != nil && !opts.quietWindow {
 		switch {
 		case opts.spanTag != "" && opts.spanMin != "":
-			fmt.Fprintf(os.Stderr, "Spans: tag %s, at least %s\n", opts.spanTag, opts.spanMin)
+			fmt.Fprintf(ioStreams.err, "Spans: tag %s, at least %s\n", opts.spanTag, opts.spanMin)
 		case opts.spanTag != "":
-			fmt.Fprintf(os.Stderr, "Spans: tag %s\n", opts.spanTag)
+			fmt.Fprintf(ioStreams.err, "Spans: tag %s\n", opts.spanTag)
 		default:
-			fmt.Fprintf(os.Stderr, "Spans: at least %s\n", opts.spanMin)
+			fmt.Fprintf(ioStreams.err, "Spans: at least %s\n", opts.spanMin)
 		}
 	}
 
 	if needTimed && !opts.quietWindow {
 		if fromNanos >= 0 && toNanos >= 0 {
-			fmt.Fprintf(os.Stderr, "Window: %s to %s\n", formatDuration(fromNanos), formatDuration(toNanos))
+			fmt.Fprintf(ioStreams.err, "Window: %s to %s\n", formatDuration(fromNanos), formatDuration(toNanos))
 		} else if fromNanos >= 0 {
-			fmt.Fprintf(os.Stderr, "Window: %s to end\n", formatDuration(fromNanos))
+			fmt.Fprintf(ioStreams.err, "Window: %s to end\n", formatDuration(fromNanos))
 		} else if toNanos >= 0 {
-			fmt.Fprintf(os.Stderr, "Window: start to %s\n", formatDuration(toNanos))
+			fmt.Fprintf(ioStreams.err, "Window: start to %s\n", formatDuration(toNanos))
 		}
 	}
 
@@ -278,7 +305,7 @@ func preprocessProfile(opts preprocessOpts) (*profileContext, error) {
 			}
 		}
 		if sf.totalSamples > 0 && float64(idleCount)/float64(sf.totalSamples) > 0.5 {
-			fmt.Fprintf(os.Stderr,
+			fmt.Fprintf(ioStreams.err,
 				"Hint: %.0f%% of samples have idle leaf frames; consider --no-idle\n",
 				pctOf(idleCount, sf.totalSamples))
 		}
@@ -372,7 +399,8 @@ func (s *sharedFlags) toOpts(path string) preprocessOpts {
 // Root command and main
 // ---------------------------------------------------------------------------
 
-func newRootCmd() *cobra.Command {
+func newRootCmd(ioStreams appIO) *cobra.Command {
+	ioStreams = ioStreams.withDefaults()
 	root := &cobra.Command{
 		Use:     "ap-query <command> [flags] <file>",
 		Short:   "Analyze profiling data (JFR, pprof, or collapsed text)",
@@ -408,40 +436,53 @@ Run 'ap-query <command> --help' for command-specific help.`,
 			return fmt.Errorf("no command specified")
 		},
 	}
+	root.SetIn(ioStreams.in)
+	root.SetOut(ioStreams.out)
+	root.SetErr(ioStreams.err)
 	root.AddCommand(
-		newHotCmd(),
-		newTreeCmd(),
-		newTraceCmd(),
-		newCallersCmd(),
-		newThreadsCmd(),
-		newSpansCmd(),
-		newFilterCmd(),
-		newCollapseCmd(),
-		newLinesCmd(),
-		newTimelineCmd(),
-		newInfoCmd(),
-		newDiffCmd(),
-		newEventsCmd(),
-		newUserEventsCmd(),
-		newScriptCmd(),
-		newInitCmd(),
-		newUpdateCmd(),
-		newVersionCmd(),
+		newHotCmd(ioStreams),
+		newTreeCmd(ioStreams),
+		newTraceCmd(ioStreams),
+		newCallersCmd(ioStreams),
+		newThreadsCmd(ioStreams),
+		newSpansCmd(ioStreams),
+		newFilterCmd(ioStreams),
+		newCollapseCmd(ioStreams),
+		newLinesCmd(ioStreams),
+		newTimelineCmd(ioStreams),
+		newInfoCmd(ioStreams),
+		newDiffCmd(ioStreams),
+		newEventsCmd(ioStreams),
+		newUserEventsCmd(ioStreams),
+		newScriptCmd(ioStreams),
+		newInitCmd(ioStreams),
+		newUpdateCmd(ioStreams),
+		newVersionCmd(ioStreams),
 	)
 	return root
 }
 
-func main() {
-	if err := newRootCmd().Execute(); err != nil {
+func runCLI(args []string, ioStreams appIO) int {
+	ioStreams = ioStreams.withDefaults()
+	root := newRootCmd(ioStreams)
+	root.SetArgs(args)
+	if err := root.Execute(); err != nil {
 		var ee *exitError
 		if errors.As(err, &ee) {
 			if ee.msg != "" {
-				fmt.Fprintf(os.Stderr, "error: %s\n", ee.msg)
+				fmt.Fprintf(ioStreams.err, "error: %s\n", ee.msg)
 			}
-			os.Exit(ee.code)
+			return ee.code
 		}
-		fmt.Fprintf(os.Stderr, "error: %v\n", err)
-		os.Exit(1)
+		fmt.Fprintf(ioStreams.err, "error: %v\n", err)
+		return 1
+	}
+	return 0
+}
+
+func main() {
+	if code := runCLI(os.Args[1:], stdIO()); code != 0 {
+		os.Exit(code)
 	}
 }
 
@@ -449,25 +490,25 @@ func main() {
 // update and version commands
 // ---------------------------------------------------------------------------
 
-func newVersionCmd() *cobra.Command {
+func newVersionCmd(ioStreams appIO) *cobra.Command {
 	return &cobra.Command{
 		Use:   "version",
 		Short: "Print version and check for updates",
 		Args:  cobra.NoArgs,
 		Run: func(cmd *cobra.Command, args []string) {
-			printVersion(os.Stdout)
+			printVersion(ioStreams.out)
 		},
 	}
 }
 
-func newUpdateCmd() *cobra.Command {
+func newUpdateCmd(ioStreams appIO) *cobra.Command {
 	var force bool
 	cmd := &cobra.Command{
 		Use:   "update",
 		Short: "Download and install the latest release",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			return cmdUpdate(force)
+			return cmdUpdate(ioStreams, force)
 		},
 	}
 	cmd.Flags().BoolVar(&force, "force", false, "Force update even for dev/go-install builds")
@@ -519,7 +560,8 @@ func printVersion(w io.Writer) {
 	}
 }
 
-func cmdUpdate(force bool) error {
+func cmdUpdate(ioStreams appIO, force bool) error {
+	ioStreams = ioStreams.withDefaults()
 	if version == "dev" && !force {
 		return fmt.Errorf("cannot self-update a dev build; use 'go install' or download a release binary")
 	}
@@ -530,8 +572,8 @@ func cmdUpdate(force bool) error {
 	}
 
 	if isGoInstall(execPath) && !force {
-		fmt.Fprintln(os.Stderr, "It looks like ap-query was installed via 'go install'.")
-		fmt.Fprintln(os.Stderr, "Please update with:  go install github.com/jerrinot/ap-query@latest")
+		fmt.Fprintln(ioStreams.err, "It looks like ap-query was installed via 'go install'.")
+		fmt.Fprintln(ioStreams.err, "Please update with:  go install github.com/jerrinot/ap-query@latest")
 		return nil
 	}
 
@@ -541,11 +583,11 @@ func cmdUpdate(force bool) error {
 	}
 
 	if strings.TrimPrefix(version, "v") == strings.TrimPrefix(latest, "v") {
-		fmt.Printf("ap-query %s is already the latest version.\n", version)
+		fmt.Fprintf(ioStreams.out, "ap-query %s is already the latest version.\n", version)
 		return nil
 	}
 
-	fmt.Printf("Updating ap-query %s → %s ...\n", version, latest)
+	fmt.Fprintf(ioStreams.out, "Updating ap-query %s → %s ...\n", version, latest)
 
 	client := &http.Client{Timeout: 30 * time.Second}
 
@@ -583,8 +625,8 @@ func cmdUpdate(force bool) error {
 		return err
 	}
 
-	fmt.Printf("Successfully updated to ap-query %s\n", latest)
-	updateInstalledSkills(execPath)
+	fmt.Fprintf(ioStreams.out, "Successfully updated to ap-query %s\n", latest)
+	updateInstalledSkills(ioStreams, execPath)
 	return nil
 }
 

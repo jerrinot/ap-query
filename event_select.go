@@ -2,7 +2,7 @@ package main
 
 import (
 	"fmt"
-	"os"
+	"io"
 	"sort"
 	"strings"
 )
@@ -88,46 +88,46 @@ func resolveEventTypeForDiff(requested string, explicit bool, beforeCounts, afte
 	return requested, eventReasonUnknown
 }
 
-func printEventSelectionForSingle(eventType string, reason eventSelectionReason, counts map[string]int) {
+func printEventSelectionForSingle(w io.Writer, eventType string, reason eventSelectionReason, counts map[string]int) {
 	if len(counts) <= 1 {
 		return
 	}
-	fmt.Fprintf(os.Stderr, "Event: %s (%s)\n", eventType, selectionModeLabel(reason))
+	fmt.Fprintf(w, "Event: %s (%s)\n", eventType, selectionModeLabel(reason))
 	others := formatEventList(counts, eventType)
 	if len(others) > 0 {
-		fmt.Fprintf(os.Stderr, "Also available: %s\n", strings.Join(others, ", "))
+		fmt.Fprintf(w, "Also available: %s\n", strings.Join(others, ", "))
 	}
 }
 
-func printEventSelectionForDiff(eventType string, reason eventSelectionReason, beforeCounts, afterCounts map[string]int) {
+func printEventSelectionForDiff(w io.Writer, eventType string, reason eventSelectionReason, beforeCounts, afterCounts map[string]int) {
 	beforeKnown := beforeCounts != nil
 	afterKnown := afterCounts != nil
 	oneSided := beforeKnown != afterKnown
 	if len(beforeCounts) <= 1 && len(afterCounts) <= 1 && !oneSided && reason != eventReasonDiffNoCommonFallback {
 		return
 	}
-	fmt.Fprintf(os.Stderr, "Event: %s (%s)\n", eventType, selectionModeLabel(reason))
+	fmt.Fprintf(w, "Event: %s (%s)\n", eventType, selectionModeLabel(reason))
 	if oneSided {
 		side := "before"
 		if afterKnown {
 			side = "after"
 		}
-		fmt.Fprintf(os.Stderr, "Warning: only %s input exposes JFR event metadata. Comparing event %q against untyped collapsed input; event compatibility could not be verified.\n", side, eventType)
-		fmt.Fprintf(os.Stderr, "Tip: if the collapsed input was derived from JFR, regenerate it with `ap-query collapse --event %s` to match.\n", eventType)
+		fmt.Fprintf(w, "Warning: only %s input exposes JFR event metadata. Comparing event %q against untyped collapsed input; event compatibility could not be verified.\n", side, eventType)
+		fmt.Fprintf(w, "Tip: if the collapsed input was derived from JFR, regenerate it with `ap-query collapse --event %s` to match.\n", eventType)
 	}
 	if reason == eventReasonDiffNoCommonFallback {
-		fmt.Fprintln(os.Stderr, "Warning: no common event type across both recordings; selected event may be missing in one file.")
+		fmt.Fprintln(w, "Warning: no common event type across both recordings; selected event may be missing in one file.")
 	}
 	if len(beforeCounts) > 1 {
 		others := formatEventList(beforeCounts, eventType)
 		if len(others) > 0 {
-			fmt.Fprintf(os.Stderr, "Before also available: %s\n", strings.Join(others, ", "))
+			fmt.Fprintf(w, "Before also available: %s\n", strings.Join(others, ", "))
 		}
 	}
 	if len(afterCounts) > 1 {
 		others := formatEventList(afterCounts, eventType)
 		if len(others) > 0 {
-			fmt.Fprintf(os.Stderr, "After also available: %s\n", strings.Join(others, ", "))
+			fmt.Fprintf(w, "After also available: %s\n", strings.Join(others, ", "))
 		}
 	}
 }

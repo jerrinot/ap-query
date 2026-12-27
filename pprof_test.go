@@ -10,7 +10,6 @@ import (
 	"strconv"
 	"strings"
 	"testing"
-	"time"
 
 	pprofProfile "github.com/google/pprof/profile"
 )
@@ -64,9 +63,9 @@ func TestPprofHot(t *testing.T) {
 		t.Skip("no CPU samples captured (short test, profiler rate too low)")
 	}
 
-	out := captureOutput(func() {
-		mustNoErr(t, cmdHot(sf, 20, false, 0))
-	})
+	var outBuf bytes.Buffer
+	mustNoErr(t, cmdHot(&outBuf, sf, 20, false, 0))
+	out := outBuf.String()
 
 	// Verify output has some content.
 	if len(strings.TrimSpace(out)) == 0 {
@@ -90,9 +89,9 @@ func TestPprofTree(t *testing.T) {
 		t.Skip("no CPU samples captured")
 	}
 
-	out := captureOutput(func() {
-		cmdTree(sf, "", 6, 0.1)
-	})
+	var outBuf bytes.Buffer
+	cmdTree(&outBuf, sf, "", 6, 0.1)
+	out := outBuf.String()
 
 	if len(strings.TrimSpace(out)) == 0 {
 		t.Error("expected non-empty tree output")
@@ -118,9 +117,9 @@ func TestPprofCallers(t *testing.T) {
 	}
 	method := ranked[0].name
 
-	out := captureOutput(func() {
-		cmdCallers(sf, method, 4, 0.1)
-	})
+	var outBuf bytes.Buffer
+	cmdCallers(&outBuf, sf, method, 4, 0.1)
+	out := outBuf.String()
 
 	if len(strings.TrimSpace(out)) == 0 {
 		t.Error("expected non-empty callers output")
@@ -145,9 +144,9 @@ func TestPprofTrace(t *testing.T) {
 	}
 	method := ranked[0].name
 
-	out := captureOutput(func() {
-		cmdTrace(sf, method, 0.1, true)
-	})
+	var outBuf bytes.Buffer
+	cmdTrace(&outBuf, sf, method, 0.1, true)
+	out := outBuf.String()
 
 	if len(strings.TrimSpace(out)) == 0 {
 		t.Error("expected non-empty trace output")
@@ -173,9 +172,9 @@ func TestPprofAllocProfile(t *testing.T) {
 		t.Skip("no alloc stacks captured")
 	}
 
-	out := captureOutput(func() {
-		mustNoErr(t, cmdHot(sf, 10, false, 0))
-	})
+	var outBuf bytes.Buffer
+	mustNoErr(t, cmdHot(&outBuf, sf, 10, false, 0))
+	out := outBuf.String()
 
 	if len(strings.TrimSpace(out)) == 0 {
 		t.Error("expected non-empty alloc hot output")
@@ -223,9 +222,9 @@ func TestPprofLockProfile(t *testing.T) {
 		t.Skip("no lock stacks captured")
 	}
 
-	out := captureOutput(func() {
-		mustNoErr(t, cmdHot(sf, 10, false, 0))
-	})
+	var outBuf bytes.Buffer
+	mustNoErr(t, cmdHot(&outBuf, sf, 10, false, 0))
+	out := outBuf.String()
 
 	if len(strings.TrimSpace(out)) == 0 {
 		t.Error("expected non-empty lock hot output")
@@ -250,9 +249,9 @@ func TestPprofDiff(t *testing.T) {
 		t.Skip("insufficient samples for diff")
 	}
 
-	out := captureOutput(func() {
-		cmdDiff(bSF, aSF, 0.1, 0, false)
-	})
+	var outBuf bytes.Buffer
+	cmdDiff(&outBuf, bSF, aSF, 0.1, 0, false)
+	out := outBuf.String()
 
 	// Output should be non-empty (either changes or "no significant changes").
 	if len(strings.TrimSpace(out)) == 0 {
@@ -276,9 +275,9 @@ func TestPprofMixedDiff(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	out := captureOutput(func() {
-		cmdDiff(bSF, aSF, 0.1, 0, false)
-	})
+	var outBuf bytes.Buffer
+	cmdDiff(&outBuf, bSF, aSF, 0.1, 0, false)
+	out := outBuf.String()
 
 	if len(strings.TrimSpace(out)) == 0 {
 		t.Error("expected non-empty mixed diff output")
@@ -306,9 +305,9 @@ func TestPprofLines(t *testing.T) {
 	}
 	method := ranked[0].name
 
-	out := captureOutput(func() {
-		mustNoErr(t, cmdLines(sf, method, 10, true))
-	})
+	var outBuf bytes.Buffer
+	mustNoErr(t, cmdLines(&outBuf, sf, method, 10, true))
+	out := outBuf.String()
 
 	// pprof profiles from Go include line numbers, so output should have them.
 	if len(strings.TrimSpace(out)) == 0 {
@@ -330,9 +329,9 @@ func TestPprofFilter(t *testing.T) {
 		t.Skip("no CPU samples captured")
 	}
 
-	out := captureOutput(func() {
-		cmdFilter(sf, "pprofBusy", false)
-	})
+	var outBuf bytes.Buffer
+	cmdFilter(&outBuf, sf, "pprofBusy", false)
+	out := outBuf.String()
 
 	if len(strings.TrimSpace(out)) == 0 {
 		t.Error("expected non-empty filter output")
@@ -354,9 +353,9 @@ func TestPprofCollapse(t *testing.T) {
 		t.Skip("no CPU samples captured")
 	}
 
-	out := captureOutput(func() {
-		cmdCollapse(sf)
-	})
+	var outBuf bytes.Buffer
+	cmdCollapse(&outBuf, sf)
+	out := outBuf.String()
 
 	if len(strings.TrimSpace(out)) == 0 {
 		t.Error("expected non-empty collapse output")
@@ -376,12 +375,11 @@ func TestPprofCollapse(t *testing.T) {
 func TestPprofEvents(t *testing.T) {
 	path := pprofCPUFixture
 
-	out := captureOutput(func() {
-		err := cmdEvents(path)
-		if err != nil {
-			t.Fatal(err)
-		}
-	})
+	var outBuf bytes.Buffer
+	if err := cmdEvents(appIO{out: &outBuf, err: io.Discard}, path); err != nil {
+		t.Fatal(err)
+	}
+	out := outBuf.String()
 
 	if !strings.Contains(out, "cpu") {
 		t.Errorf("expected 'cpu' in events output, got:\n%s", out)
@@ -392,7 +390,7 @@ func TestPprofEvents(t *testing.T) {
 }
 
 func TestPprofEventsCollapsedRejected(t *testing.T) {
-	err := cmdEvents("stacks.txt")
+	err := cmdEvents(appIO{out: io.Discard, err: io.Discard}, "stacks.txt")
 	if err == nil || !strings.Contains(err.Error(), "requires a JFR or pprof file") {
 		t.Errorf("expected rejection for collapsed text, got: %v", err)
 	}
@@ -412,16 +410,16 @@ func TestPprofInfo(t *testing.T) {
 		sf = &stackFile{}
 	}
 
-	out := captureOutput(func() {
-		cmdInfo(sf, infoOpts{
-			eventType:   "cpu",
-			hasMetadata: true,
-			eventCounts: parsed.eventCounts,
-			topThreads:  5,
-			topMethods:  10,
-			spanNanos:   parsed.spanNanos,
-		})
+	var outBuf bytes.Buffer
+	cmdInfo(&outBuf, sf, infoOpts{
+		eventType:   "cpu",
+		hasMetadata: true,
+		eventCounts: parsed.eventCounts,
+		topThreads:  5,
+		topMethods:  10,
+		spanNanos:   parsed.spanNanos,
 	})
+	out := outBuf.String()
 
 	if !strings.Contains(out, "Total samples:") {
 		t.Errorf("expected 'Total samples:' in info output, got:\n%s", out)
@@ -433,7 +431,7 @@ func TestPprofInfo(t *testing.T) {
 func TestPprofTimelineError(t *testing.T) {
 	path := pprofCPUFixture
 
-	_, err := preprocessProfile(preprocessOpts{
+	_, err := preprocessProfile(appIO{out: io.Discard, err: io.Discard}, preprocessOpts{
 		path:          path,
 		requireJFRMsg: "timeline requires a JFR file (pprof and collapsed text lack per-sample timestamps)",
 	})
@@ -448,15 +446,15 @@ func TestPprofTimelineError(t *testing.T) {
 func TestPprofFromToWarning(t *testing.T) {
 	path := pprofCPUFixture
 
-	stderr := captureStream(&os.Stderr, func() {
-		_, err := preprocessProfile(preprocessOpts{
-			path:    path,
-			fromStr: "5s",
-		})
-		if err != nil {
-			t.Fatal(err)
-		}
+	var errBuf bytes.Buffer
+	_, err := preprocessProfile(appIO{out: io.Discard, err: &errBuf}, preprocessOpts{
+		path:    path,
+		fromStr: "5s",
 	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	stderr := errBuf.String()
 
 	if !strings.Contains(stderr, "--from/--to ignored") {
 		t.Errorf("expected --from/--to warning, got stderr:\n%s", stderr)
@@ -585,7 +583,7 @@ func TestPprofOpenInput(t *testing.T) {
 func TestPprofPreprocessProfile(t *testing.T) {
 	path := pprofCPUFixture
 
-	pctx, err := preprocessProfile(preprocessOpts{
+	pctx, err := preprocessProfile(appIO{out: io.Discard, err: io.Discard}, preprocessOpts{
 		path: path,
 	})
 	if err != nil {
@@ -623,12 +621,7 @@ func TestPprofScriptStartEndRejected(t *testing.T) {
 
 	script := `p = open("` + path + `", start="5s")`
 
-	stderr := captureStream(&os.Stderr, func() {
-		code := runScript(script, "", nil, 5*time.Second)
-		if code == 0 {
-			t.Fatal("expected non-zero exit for start/end on pprof")
-		}
-	})
+	stderr := runScriptExpectFail(t, script)
 
 	if !strings.Contains(stderr, "start/end not supported for pprof") {
 		t.Errorf("expected start/end error, got stderr:\n%s", stderr)
@@ -643,12 +636,7 @@ p = open("` + path + `")
 p.timeline()
 `
 
-	stderr := captureStream(&os.Stderr, func() {
-		code := runScript(script, "", nil, 5*time.Second)
-		if code == 0 {
-			t.Fatal("expected non-zero exit for timeline on pprof")
-		}
-	})
+	stderr := runScriptExpectFail(t, script)
 
 	if !strings.Contains(stderr, "requires JFR data") {
 		t.Errorf("expected JFR requirement error, got stderr:\n%s", stderr)
@@ -663,12 +651,7 @@ p = open("` + path + `")
 p.split([5.0])
 `
 
-	stderr := captureStream(&os.Stderr, func() {
-		code := runScript(script, "", nil, 5*time.Second)
-		if code == 0 {
-			t.Fatal("expected non-zero exit for split on pprof")
-		}
-	})
+	stderr := runScriptExpectFail(t, script)
 
 	if !strings.Contains(stderr, "requires JFR data") {
 		t.Errorf("expected JFR requirement error, got stderr:\n%s", stderr)
@@ -1376,9 +1359,9 @@ func TestPprofThreads(t *testing.T) {
 		t.Skip("no CPU samples captured")
 	}
 
-	out := captureOutput(func() {
-		cmdThreads(sf, 10, false)
-	})
+	var outBuf bytes.Buffer
+	cmdThreads(&outBuf, sf, 10, false)
+	out := outBuf.String()
 
 	// Go CPU profiles don't have thread labels, so threads command
 	// should produce output (possibly showing empty thread name).
@@ -1419,9 +1402,9 @@ func TestPprofThreadFilter(t *testing.T) {
 	if filtered.totalSamples != 100 {
 		t.Errorf("expected 100 samples for worker thread, got %d", filtered.totalSamples)
 	}
-	out := captureOutput(func() {
-		mustNoErr(t, cmdHot(filtered, 10, false, 0))
-	})
+	var outBuf bytes.Buffer
+	mustNoErr(t, cmdHot(&outBuf, filtered, 10, false, 0))
+	out := outBuf.String()
 	if !strings.Contains(out, "worker.run") {
 		t.Errorf("expected worker.run in filtered output, got:\n%s", out)
 	}
@@ -1444,9 +1427,9 @@ func TestPprofHotFQN(t *testing.T) {
 		t.Skip("no CPU samples captured")
 	}
 
-	out := captureOutput(func() {
-		mustNoErr(t, cmdHot(sf, 20, true, 0))
-	})
+	var outBuf bytes.Buffer
+	mustNoErr(t, cmdHot(&outBuf, sf, 20, true, 0))
+	out := outBuf.String()
 
 	if len(strings.TrimSpace(out)) == 0 {
 		t.Error("expected non-empty FQN hot output")
@@ -1489,9 +1472,9 @@ func TestPprofCollapseRoundTrip(t *testing.T) {
 	}
 
 	// Collapse to text.
-	collapsed := captureOutput(func() {
-		cmdCollapse(sf)
-	})
+	var collapsedBuf bytes.Buffer
+	cmdCollapse(&collapsedBuf, sf)
+	collapsed := collapsedBuf.String()
 
 	// Re-parse as collapsed text.
 	sf2, err := parseCollapsed(strings.NewReader(collapsed))
@@ -1510,12 +1493,11 @@ func TestPprofCollapseRoundTrip(t *testing.T) {
 func TestPprofAllocEvents(t *testing.T) {
 	path := pprofAllocFixture
 
-	out := captureOutput(func() {
-		err := cmdEvents(path)
-		if err != nil {
-			t.Fatal(err)
-		}
-	})
+	var outBuf bytes.Buffer
+	if err := cmdEvents(appIO{out: &outBuf, err: io.Discard}, path); err != nil {
+		t.Fatal(err)
+	}
+	out := outBuf.String()
 
 	if !strings.Contains(out, "alloc") {
 		t.Errorf("expected 'alloc' in events output, got:\n%s", out)
@@ -1527,7 +1509,7 @@ func TestPprofAllocEvents(t *testing.T) {
 func TestPprofPreprocessProfileAllocEvent(t *testing.T) {
 	path := pprofAllocFixture
 
-	pctx, err := preprocessProfile(preprocessOpts{
+	pctx, err := preprocessProfile(appIO{out: io.Discard, err: io.Discard}, preprocessOpts{
 		path:      path,
 		eventFlag: "alloc",
 	})
@@ -1542,7 +1524,7 @@ func TestPprofPreprocessProfileAllocEvent(t *testing.T) {
 func TestPprofPreprocessProfileInvalidEvent(t *testing.T) {
 	path := pprofCPUFixture
 
-	_, err := preprocessProfile(preprocessOpts{
+	_, err := preprocessProfile(appIO{out: io.Discard, err: io.Discard}, preprocessOpts{
 		path:      path,
 		eventFlag: "invalid_event",
 	})
@@ -1569,9 +1551,9 @@ func TestPprofDiffAlloc(t *testing.T) {
 		t.Skip("insufficient alloc samples for diff")
 	}
 
-	out := captureOutput(func() {
-		cmdDiff(bSF, aSF, 0.1, 0, false)
-	})
+	var outBuf bytes.Buffer
+	cmdDiff(&outBuf, bSF, aSF, 0.1, 0, false)
+	out := outBuf.String()
 
 	if len(strings.TrimSpace(out)) == 0 {
 		t.Error("expected non-empty alloc diff output")
@@ -1598,15 +1580,15 @@ func TestPprofLargeProfile(t *testing.T) {
 	t.Logf("large profile: %d samples, %d unique stacks", sf.totalSamples, len(sf.stacks))
 
 	// All commands should handle large data without panicking.
-	captureOutput(func() { cmdHot(sf, 50, false, 0) })
-	captureOutput(func() { cmdTree(sf, "", 10, 0.01) })
-	captureOutput(func() { cmdCollapse(sf) })
+	cmdHot(io.Discard, sf, 50, false, 0)
+	cmdTree(io.Discard, sf, "", 10, 0.01)
+	cmdCollapse(io.Discard, sf)
 
 	ranked := computeHot(sf, true)
 	if len(ranked) > 0 {
-		captureOutput(func() { cmdCallers(sf, ranked[0].name, 10, 0.01) })
-		captureOutput(func() { cmdTrace(sf, ranked[0].name, 0.01, true) })
-		captureOutput(func() { cmdLines(sf, ranked[0].name, 20, true) })
+		cmdCallers(io.Discard, sf, ranked[0].name, 10, 0.01)
+		cmdTrace(io.Discard, sf, ranked[0].name, 0.01, true)
+		cmdLines(io.Discard, sf, ranked[0].name, 20, true)
 	}
 }
 
@@ -1887,12 +1869,7 @@ func TestPprofScriptOpenInvalidEvent(t *testing.T) {
 
 	script := `p = open("` + path + `", event="bogus")`
 
-	stderr := captureStream(&os.Stderr, func() {
-		code := runScript(script, "", nil, 5*time.Second)
-		if code == 0 {
-			t.Fatal("expected non-zero exit for invalid event")
-		}
-	})
+	stderr := runScriptExpectFail(t, script)
 
 	if !strings.Contains(stderr, "bogus") {
 		t.Errorf("expected error mentioning 'bogus', got stderr:\n%s", stderr)
@@ -2106,7 +2083,7 @@ func TestPprofCLIDiff(t *testing.T) {
 func TestParseStructuredProfilePprof(t *testing.T) {
 	path := pprofCPUFixture
 
-	parsed, err := parseStructuredProfile(path, nil)
+	parsed, err := parseStructuredProfile(path, nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -2119,7 +2096,7 @@ func TestParseStructuredProfilePprof(t *testing.T) {
 }
 
 func TestParseStructuredProfileCollapsed(t *testing.T) {
-	parsed, err := parseStructuredProfile("stacks.txt", nil)
+	parsed, err := parseStructuredProfile("stacks.txt", nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -2148,16 +2125,16 @@ func TestPprofInfoWithDuration(t *testing.T) {
 		sf = &stackFile{}
 	}
 
-	out := captureOutput(func() {
-		cmdInfo(sf, infoOpts{
-			eventType:   "cpu",
-			hasMetadata: true,
-			eventCounts: parsed.eventCounts,
-			topThreads:  5,
-			topMethods:  10,
-			spanNanos:   parsed.spanNanos,
-		})
+	var outBuf bytes.Buffer
+	cmdInfo(&outBuf, sf, infoOpts{
+		eventType:   "cpu",
+		hasMetadata: true,
+		eventCounts: parsed.eventCounts,
+		topThreads:  5,
+		topMethods:  10,
+		spanNanos:   parsed.spanNanos,
 	})
+	out := outBuf.String()
 
 	if !strings.Contains(out, "Duration:") {
 		t.Errorf("expected 'Duration:' in info output with spanNanos, got:\n%s", out)
