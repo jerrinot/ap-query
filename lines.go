@@ -1,9 +1,10 @@
 package main
 
 import (
+	"cmp"
 	"fmt"
 	"io"
-	"sort"
+	"slices"
 
 	"github.com/spf13/cobra"
 )
@@ -84,14 +85,12 @@ func computeLines(sf *stackFile, method string, top int, fqn bool) (result []lin
 	for k, c := range lineCounts {
 		ranked = append(ranked, lineEntry{k.name, k.line, c})
 	}
-	sort.Slice(ranked, func(i, j int) bool {
-		if ranked[i].samples != ranked[j].samples {
-			return ranked[i].samples > ranked[j].samples
-		}
-		if ranked[i].name != ranked[j].name {
-			return ranked[i].name < ranked[j].name
-		}
-		return ranked[i].line < ranked[j].line
+	slices.SortFunc(ranked, func(a, b lineEntry) int {
+		return cmp.Or(
+			cmp.Compare(b.samples, a.samples),
+			cmp.Compare(a.name, b.name),
+			cmp.Compare(a.line, b.line),
+		)
 	})
 	ranked = ranked[:truncate(len(ranked), top)]
 	return ranked, true

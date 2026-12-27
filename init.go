@@ -6,6 +6,7 @@ import (
 	"bufio"
 	"bytes"
 	"compress/gzip"
+	"context"
 	_ "embed"
 	"fmt"
 	"io"
@@ -28,7 +29,7 @@ func newInitCmd(ioStreams appIO) *cobra.Command {
 		Short: "Install agent skill for JFR profiling analysis",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			return cmdInit(ioStreams, opts)
+			return cmdInit(cmd.Context(), ioStreams, opts)
 		},
 	}
 	cmd.Flags().StringVar(&opts.asprof, "asprof", "", "Path to asprof binary")
@@ -64,16 +65,27 @@ func skillDir(agent, baseDir string, project bool) string {
 }
 
 type initOpts struct {
-	asprof  string
-	force   bool
-	project bool
-	claude  bool
-	codex   bool
-	stdout  bool
+	asprof   string
+	force    bool
+	project  bool
+	claude   bool
+	codex    bool
+	stdout   bool
+	locator  *asprofLocator
+	fetchTag releaseFetcher
 }
 
-func cmdInit(ioStreams appIO, opts initOpts) error {
+func cmdInit(ctx context.Context, ioStreams appIO, opts initOpts) error {
 	ioStreams = ioStreams.withDefaults()
+	loc := defaultAsprofLocator()
+	if opts.locator != nil {
+		loc = *opts.locator
+	}
+	fetchTag := opts.fetchTag
+	if fetchTag == nil {
+		fetchTag = fetchLatestReleaseTag
+	}
+
 	apQueryPath, err := resolveSelfExecutable()
 	if err != nil {
 		return err
@@ -87,11 +99,11 @@ func cmdInit(ioStreams appIO, opts initOpts) error {
 			return fmt.Errorf("asprof not found at %s", asprofPath)
 		}
 	} else {
-		asprofPath = findAsprof()
+		asprofPath = loc.find()
 		if asprofPath != "" {
 			fmt.Fprintf(ioStreams.err, "Found asprof: %s\n", asprofPath)
 		} else {
-			asprofPath, err = promptOrDownloadAsprof(ioStreams, opts.stdout)
+			asprofPath, err = promptOrDownloadAsprof(ctx, ioStreams, opts.stdout, fetchTag)
 			if err != nil {
 				return err
 			}
@@ -183,26 +195,43 @@ func writeSkill(errOut io.Writer, baseDir, agent, content string, force, project
 	return nil
 }
 
-// Discovery seams. Tests replace them so that findAsprof does not depend on what the host
-// machine has on PATH or in the system directories.
-var (
-	lookPath         = exec.LookPath
-	asprofSystemDirs = []string{
-		"/opt/async-profiler/bin",
-		"/opt/homebrew/bin",
-		"/usr/local/bin",
-	}
-)
+// asprofLocator discovers an installed asprof binary on PATH or in common
+// system/user directories without relying on mutable package globals.
+type asprofLocator struct {
+	lookPath   func(string) (string, error)
+	systemDirs []string
+	homeDir    string // overrides os.UserHomeDir when non-empty
+}
 
-func findAsprof() string {
-	if p, err := lookPath("asprof"); err == nil {
-		if abs, err := filepath.Abs(p); err == nil {
-			return abs
+func defaultAsprofLocator() asprofLocator {
+	return asprofLocator{
+		lookPath: exec.LookPath,
+		systemDirs: []string{
+			"/opt/async-profiler/bin",
+			"/opt/homebrew/bin",
+			"/usr/local/bin",
+		},
+	}
+}
+
+func (l asprofLocator) resolveHome() (string, error) {
+	if l.homeDir != "" {
+		return l.homeDir, nil
+	}
+	return os.UserHomeDir()
+}
+
+func (l asprofLocator) find() string {
+	if l.lookPath != nil {
+		if p, err := l.lookPath("asprof"); err == nil {
+			if abs, err := filepath.Abs(p); err == nil {
+				return abs
+			}
+			return p
 		}
-		return p
 	}
 
-	for _, dir := range asprofSearchDirs() {
+	for _, dir := range l.searchDirs() {
 		candidate := filepath.Join(dir, "asprof")
 		if _, err := os.Stat(candidate); err == nil {
 			return candidate
@@ -211,9 +240,9 @@ func findAsprof() string {
 	return ""
 }
 
-func asprofSearchDirs() []string {
-	dirs := append([]string(nil), asprofSystemDirs...)
-	if home, err := os.UserHomeDir(); err == nil {
+func (l asprofLocator) searchDirs() []string {
+	dirs := append([]string(nil), l.systemDirs...)
+	if home, err := l.resolveHome(); err == nil {
 		dirs = append(dirs,
 			filepath.Join(home, ".ap-query", "bin"),
 			filepath.Join(home, ".sdkman", "candidates", "java", "current", "bin"),
@@ -225,7 +254,7 @@ func asprofSearchDirs() []string {
 
 // promptOrDownloadAsprof asks the user to provide a path or download automatically.
 // In non-interactive mode (stdout), it downloads directly.
-func promptOrDownloadAsprof(ioStreams appIO, nonInteractive bool) (string, error) {
+func promptOrDownloadAsprof(ctx context.Context, ioStreams appIO, nonInteractive bool, fetchTag releaseFetcher) (string, error) {
 	if !nonInteractive {
 		fmt.Fprintln(ioStreams.err, "asprof not found.")
 		fmt.Fprintf(ioStreams.err, "Enter path to asprof, or press Enter to download automatically: ")
@@ -244,7 +273,7 @@ func promptOrDownloadAsprof(ioStreams appIO, nonInteractive bool) (string, error
 		fmt.Fprintln(ioStreams.err, "asprof not found, downloading async-profiler...")
 	}
 
-	p, err := downloadAsprof()
+	p, err := downloadAsprof(ctx, fetchTag)
 	if err != nil {
 		return "", fmt.Errorf("%w\n  install async-profiler manually and use --asprof PATH", err)
 	}
@@ -254,13 +283,16 @@ func promptOrDownloadAsprof(ioStreams appIO, nonInteractive bool) (string, error
 
 // downloadAsprof fetches the latest async-profiler release and extracts it to ~/.ap-query/.
 // Returns the absolute path to the asprof binary.
-func downloadAsprof() (string, error) {
+func downloadAsprof(ctx context.Context, fetchTag releaseFetcher) (string, error) {
+	if fetchTag == nil {
+		fetchTag = fetchLatestReleaseTag
+	}
 	home, err := os.UserHomeDir()
 	if err != nil {
 		return "", fmt.Errorf("cannot determine home directory: %w", err)
 	}
 
-	tag, err := latestReleaseTag("async-profiler/async-profiler", 10*time.Second)
+	tag, err := fetchTag(ctx, "async-profiler/async-profiler", 10*time.Second)
 	if err != nil {
 		return "", fmt.Errorf("cannot check latest async-profiler version: %w", err)
 	}
@@ -268,12 +300,16 @@ func downloadAsprof() (string, error) {
 	url, isTarGz := asprofDownloadURL(tag, ver)
 
 	client := &http.Client{Timeout: 60 * time.Second}
-	resp, err := client.Get(url)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+	if err != nil {
+		return "", fmt.Errorf("downloading %s: %w", url, err)
+	}
+	resp, err := client.Do(req)
 	if err != nil {
 		return "", fmt.Errorf("downloading %s: %w", url, err)
 	}
 	defer resp.Body.Close()
-	if resp.StatusCode != 200 {
+	if resp.StatusCode != http.StatusOK {
 		return "", fmt.Errorf("downloading %s: HTTP %d", url, resp.StatusCode)
 	}
 	data, err := io.ReadAll(resp.Body)
@@ -422,7 +458,7 @@ const asprofMetaSuffix = " -->"
 // extractAsprofFromSkill reads the embedded asprof metadata comment from a
 // rendered SKILL.md, falling back to legacy command-line matching.
 func extractAsprofFromSkill(content string) string {
-	for _, line := range strings.Split(content, "\n") {
+	for line := range strings.Lines(content) {
 		trimmed := strings.TrimSpace(line)
 		if rest, ok := strings.CutPrefix(trimmed, asprofMetaPrefix); ok {
 			if p, ok := strings.CutSuffix(rest, asprofMetaSuffix); ok {
@@ -432,7 +468,7 @@ func extractAsprofFromSkill(content string) string {
 			}
 		}
 	}
-	for _, line := range strings.Split(content, "\n") {
+	for line := range strings.Lines(content) {
 		trimmed := strings.TrimSpace(line)
 		idx := strings.Index(trimmed, "`")
 		if idx < 0 {
@@ -447,9 +483,9 @@ func extractAsprofFromSkill(content string) string {
 
 // updateInstalledSkills scans global skill directories for existing SKILL.md
 // files and re-runs init on the new binary to regenerate them.
-func updateInstalledSkills(ioStreams appIO, execPath string) {
+func updateInstalledSkills(ctx context.Context, ioStreams appIO, execPath string, loc asprofLocator) {
 	ioStreams = ioStreams.withDefaults()
-	home, err := os.UserHomeDir()
+	home, err := loc.resolveHome()
 	if err != nil {
 		return
 	}
@@ -484,14 +520,14 @@ func updateInstalledSkills(ioStreams appIO, execPath string) {
 			}
 		}
 		if asprofPath == "" {
-			asprofPath = findAsprof()
+			asprofPath = loc.find()
 		}
 		if asprofPath == "" {
 			fmt.Fprintf(ioStreams.err, "warning: cannot determine asprof path for %s skill, skipping\n", agent.name)
 			continue
 		}
 
-		cmd := exec.Command(execPath, "init", "--force", agent.flag, "--asprof", asprofPath)
+		cmd := exec.CommandContext(ctx, execPath, "init", "--force", agent.flag, "--asprof", asprofPath)
 		cmd.Stdout = ioStreams.out
 		cmd.Stderr = ioStreams.err
 		if err := cmd.Run(); err != nil {

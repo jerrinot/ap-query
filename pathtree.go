@@ -1,9 +1,10 @@
 package main
 
 import (
+	"cmp"
 	"fmt"
 	"io"
-	"sort"
+	"slices"
 	"strings"
 )
 
@@ -23,11 +24,8 @@ func (n *treeNode) sortedChildren() []*treeNode {
 	for _, c := range n.children {
 		children = append(children, c)
 	}
-	sort.Slice(children, func(i, j int) bool {
-		if children[i].samples != children[j].samples {
-			return children[i].samples > children[j].samples
-		}
-		return children[i].name < children[j].name
+	slices.SortFunc(children, func(a, b *treeNode) int {
+		return cmp.Or(cmp.Compare(b.samples, a.samples), cmp.Compare(a.name, b.name))
 	})
 	return children
 }
@@ -74,7 +72,7 @@ func printMatchedHeader(w io.Writer, matchedNames map[string]bool) {
 	for n := range matchedNames {
 		names = append(names, n)
 	}
-	sort.Strings(names)
+	slices.Sort(names)
 	fmt.Fprintf(w, "# matched %d methods: %s\n", len(matchedNames), strings.Join(names, ", "))
 }
 

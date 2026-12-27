@@ -1,9 +1,10 @@
 package main
 
 import (
+	"cmp"
 	"fmt"
 	"io"
-	"sort"
+	"slices"
 
 	"go.starlark.net/starlark"
 	"go.starlark.net/starlarkstruct"
@@ -43,7 +44,9 @@ func (p *starlarkProfile) methodUserEvents(thread *starlark.Thread, b *starlark.
 			records = append(records, e)
 		}
 	}
-	sort.SliceStable(records, func(i, j int) bool { return records[i].offsetNanos < records[j].offsetNanos })
+	slices.SortStableFunc(records, func(a, b *userEvent) int {
+		return cmp.Compare(a.offsetNanos, b.offsetNanos)
+	})
 	out := make([]starlark.Value, len(records))
 	for i, e := range records {
 		fields := starlark.NewDict(0)

@@ -1,12 +1,12 @@
 package main
 
 import (
+	"cmp"
 	"fmt"
 	"io"
 	"math"
 	"regexp"
 	"slices"
-	"sort"
 	"strings"
 	"time"
 
@@ -409,15 +409,15 @@ func cmdTimeline(ioStreams appIO, parsed *parsedProfile, opts timelineOpts) erro
 				nonEmpty = append(nonEmpty, idxCount{i, c})
 			}
 		}
-		sort.SliceStable(nonEmpty, func(a, b int) bool {
-			return nonEmpty[a].count > nonEmpty[b].count
+		slices.SortStableFunc(nonEmpty, func(a, b idxCount) int {
+			return cmp.Compare(b.count, a.count)
 		})
 		n := min(opts.topN, len(nonEmpty))
 		iterBuckets = make([]int, n)
 		for i := range n {
 			iterBuckets[i] = nonEmpty[i].idx
 		}
-		sort.Ints(iterBuckets)
+		slices.Sort(iterBuckets)
 	} else {
 		iterBuckets = make([]int, grid.numBuckets)
 		for i := range iterBuckets {
@@ -440,7 +440,7 @@ func cmdTimeline(ioStreams appIO, parsed *parsedProfile, opts timelineOpts) erro
 
 	// Peak threshold (>2x median) is computed across all buckets.
 	sortedCounts := slices.Clone(bucketCounts)
-	sort.Ints(sortedCounts)
+	slices.Sort(sortedCounts)
 	peakThreshold := sortedCounts[grid.numBuckets/2] * 2
 
 	// Bar scale uses only the displayed buckets.

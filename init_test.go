@@ -5,8 +5,11 @@ import (
 	"archive/zip"
 	"bytes"
 	"compress/gzip"
+	"context"
 	"io"
+	"net/http"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -15,19 +18,11 @@ import (
 )
 
 func TestVersionOutput(t *testing.T) {
-	origFetch := latestReleaseTag
-	origVer := version
-	t.Cleanup(func() {
-		latestReleaseTag = origFetch
-		version = origVer
-	})
-
-	version = "0.20"
-	latestReleaseTag = func(repo string, timeout time.Duration) (string, error) {
-		return "v0.20", nil
-	}
+	t.Parallel()
 	var buf bytes.Buffer
-	printVersion(&buf)
+	printVersion(context.Background(), &buf, "0.20", func(context.Context, string, time.Duration) (string, error) {
+		return "v0.20", nil
+	})
 	if !strings.Contains(buf.String(), "ap-query version 0.20") {
 		t.Errorf("expected version header, got %q", buf.String())
 	}
@@ -36,10 +31,9 @@ func TestVersionOutput(t *testing.T) {
 	}
 
 	buf.Reset()
-	latestReleaseTag = func(repo string, timeout time.Duration) (string, error) {
+	printVersion(context.Background(), &buf, "0.20", func(context.Context, string, time.Duration) (string, error) {
 		return "v0.22", nil
-	}
-	printVersion(&buf)
+	})
 	if !strings.Contains(buf.String(), "A newer version is available: v0.22") {
 		t.Errorf("expected update notice, got %q", buf.String())
 	}
@@ -274,7 +268,7 @@ func TestReplaceBinary(t *testing.T) {
 
 func TestAsprofSearchDirs(t *testing.T) {
 	t.Parallel()
-	dirs := asprofSearchDirs()
+	dirs := defaultAsprofLocator().searchDirs()
 	if len(dirs) == 0 {
 		t.Fatal("asprofSearchDirs returned empty list")
 	}
@@ -334,10 +328,14 @@ func TestSkillTemplateRendering(t *testing.T) {
 }
 
 func TestFindAsprof(t *testing.T) {
+	t.Parallel()
 	home := t.TempDir()
-	isolateAsprofDiscovery(t, home)
+	loc := asprofLocator{
+		homeDir:  home,
+		lookPath: func(string) (string, error) { return "", exec.ErrNotFound },
+	}
 
-	if got := findAsprof(); got != "" {
+	if got := loc.find(); got != "" {
 		t.Fatalf("expected no asprof, got %q", got)
 	}
 
@@ -350,14 +348,14 @@ func TestFindAsprof(t *testing.T) {
 	if err := os.WriteFile(inHome, []byte("#!/bin/sh\n"), 0755); err != nil {
 		t.Fatal(err)
 	}
-	if got := findAsprof(); got != inHome {
+	if got := loc.find(); got != inHome {
 		t.Fatalf("expected %q from the home search dirs, got %q", inHome, got)
 	}
 
 	// PATH takes precedence over the search directories
 	onPath := filepath.Join(home, "on-path", "asprof")
-	lookPath = func(string) (string, error) { return onPath, nil }
-	if got := findAsprof(); got != onPath {
+	loc.lookPath = func(string) (string, error) { return onPath, nil }
+	if got := loc.find(); got != onPath {
 		t.Fatalf("expected %q from PATH, got %q", onPath, got)
 	}
 }
@@ -390,7 +388,7 @@ func TestAsprofDownloadURL(t *testing.T) {
 
 func TestAsprofSearchDirsIncludesApQuery(t *testing.T) {
 	t.Parallel()
-	dirs := asprofSearchDirs()
+	dirs := defaultAsprofLocator().searchDirs()
 	home, err := os.UserHomeDir()
 	if err != nil {
 		t.Skip("cannot determine home dir")
@@ -868,19 +866,24 @@ name: jfr
 }
 
 func TestUpdateInstalledSkillsNoSkills(t *testing.T) {
-	t.Setenv("HOME", t.TempDir())
+	t.Parallel()
+	loc := asprofLocator{homeDir: t.TempDir()}
 	// Should not panic or error when no skills exist
-	updateInstalledSkills(discardIO(), "/nonexistent/ap-query")
+	updateInstalledSkills(context.Background(), discardIO(), "/nonexistent/ap-query", loc)
 }
 
 func TestUpdateInstalledSkillsStaleAsprofFallsBack(t *testing.T) {
+	t.Parallel()
 	if runtime.GOOS == "windows" {
 		t.Skip("shell script fake not portable to Windows")
 	}
 
 	tmpHome := t.TempDir()
 	// The fallback must come from ~/.ap-query/bin, not from an asprof the host happens to have.
-	isolateAsprofDiscovery(t, tmpHome)
+	loc := asprofLocator{
+		homeDir:  tmpHome,
+		lookPath: func(string) (string, error) { return "", exec.ErrNotFound },
+	}
 
 	// Install a SKILL.md with a stale (nonexistent) asprof path.
 	dir := skillDir("claude", tmpHome, false)
@@ -893,7 +896,7 @@ func TestUpdateInstalledSkillsStaleAsprofFallsBack(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Place a discoverable asprof in ~/.ap-query/bin (a search dir for findAsprof).
+	// Place a discoverable asprof in ~/.ap-query/bin (a search dir for asprofLocator).
 	binDir := filepath.Join(tmpHome, ".ap-query", "bin")
 	if err := os.MkdirAll(binDir, 0755); err != nil {
 		t.Fatal(err)
@@ -911,7 +914,7 @@ func TestUpdateInstalledSkillsStaleAsprofFallsBack(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	updateInstalledSkills(discardIO(), fakeExec)
+	updateInstalledSkills(context.Background(), discardIO(), fakeExec, loc)
 
 	// Verify the fake binary was called with the fallback path, not the stale one.
 	data, err := os.ReadFile(argsFile)
@@ -928,30 +931,36 @@ func TestUpdateInstalledSkillsStaleAsprofFallsBack(t *testing.T) {
 }
 
 func TestUpdateAndInitReturnErrors(t *testing.T) {
-	origFetch := latestReleaseTag
-	origVer := version
-	t.Cleanup(func() {
-		latestReleaseTag = origFetch
-		version = origVer
-	})
+	t.Parallel()
+	ctx := context.Background()
 
-	version = "dev"
-	if err := cmdUpdate(discardIO(), false); err == nil || !strings.Contains(err.Error(), "dev build") {
+	if err := cmdUpdate(ctx, discardIO(), "dev", false, nil); err == nil || !strings.Contains(err.Error(), "dev build") {
 		t.Fatalf("expected dev build error from cmdUpdate, got %v", err)
 	}
 
-	version = "0.22"
-	latestReleaseTag = func(repo string, timeout time.Duration) (string, error) {
-		return "v0.22", nil
-	}
 	out := captureAppOut(func(io appIO) {
-		mustNoErr(t, cmdUpdate(io, true))
+		mustNoErr(t, cmdUpdate(ctx, io, "0.22", true, func(context.Context, string, time.Duration) (string, error) {
+			return "v0.22", nil
+		}))
 	})
 	if !strings.Contains(out, "already the latest version") {
 		t.Errorf("expected already-latest message, got %q", out)
 	}
 
-	if err := cmdInit(discardIO(), initOpts{asprof: "/nonexistent/asprof"}); err == nil || !strings.Contains(err.Error(), "asprof not found") {
+	if err := cmdInit(ctx, discardIO(), initOpts{asprof: "/nonexistent/asprof"}); err == nil || !strings.Contains(err.Error(), "asprof not found") {
 		t.Fatalf("expected error for missing --asprof, got %v", err)
+	}
+}
+
+func TestHTTPDownloadsHonorCancelledContext(t *testing.T) {
+	t.Parallel()
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+
+	if _, err := fetchLatestReleaseTag(ctx, "jerrinot/ap-query", time.Second); err == nil {
+		t.Fatal("expected error for cancelled context in fetchLatestReleaseTag")
+	}
+	if _, err := downloadAndVerify(ctx, "https://example.invalid/file", "deadbeef", &http.Client{Timeout: time.Second}); err == nil {
+		t.Fatal("expected error for cancelled context in downloadAndVerify")
 	}
 }

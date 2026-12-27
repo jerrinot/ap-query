@@ -7,7 +7,6 @@ import (
 	"math"
 	"math/big"
 	"slices"
-	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -171,12 +170,8 @@ func (o *userOptions) printSummary(w io.Writer, events []userEvent) error {
 	for _, g := range groups {
 		rows = append(rows, g)
 	}
-	sort.Slice(rows, func(i, j int) bool {
-		a, b := rows[i], rows[j]
-		if a.count != b.count {
-			return a.count > b.count
-		}
-		return a.name < b.name
+	slices.SortFunc(rows, func(a, b *stats) int {
+		return cmp.Or(cmp.Compare(b.count, a.count), cmp.Compare(a.name, b.name))
 	})
 	label := "TYPE"
 	if o.group != "" {

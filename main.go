@@ -12,6 +12,7 @@ import (
 	"archive/tar"
 	"bytes"
 	"compress/gzip"
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -20,6 +21,7 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"os/signal"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -257,10 +259,14 @@ Run 'ap-query <command> --help' for command-specific help.`,
 }
 
 func runCLI(args []string, ioStreams appIO) int {
+	return runCLIContext(context.Background(), args, ioStreams)
+}
+
+func runCLIContext(ctx context.Context, args []string, ioStreams appIO) int {
 	ioStreams = ioStreams.withDefaults()
 	root := newRootCmd(ioStreams)
 	root.SetArgs(args)
-	if err := root.Execute(); err != nil {
+	if err := root.ExecuteContext(ctx); err != nil {
 		var ee *exitError
 		if errors.As(err, &ee) {
 			if ee.msg != "" {
@@ -275,7 +281,9 @@ func runCLI(args []string, ioStreams appIO) int {
 }
 
 func main() {
-	if code := runCLI(os.Args[1:], stdIO()); code != 0 {
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
+	defer stop()
+	if code := runCLIContext(ctx, os.Args[1:], stdIO()); code != 0 {
 		os.Exit(code)
 	}
 }
@@ -284,13 +292,15 @@ func main() {
 // update and version commands
 // ---------------------------------------------------------------------------
 
+type releaseFetcher func(ctx context.Context, repo string, timeout time.Duration) (string, error)
+
 func newVersionCmd(ioStreams appIO) *cobra.Command {
 	return &cobra.Command{
 		Use:   "version",
 		Short: "Print version and check for updates",
 		Args:  cobra.NoArgs,
 		Run: func(cmd *cobra.Command, args []string) {
-			printVersion(ioStreams.out)
+			printVersion(cmd.Context(), ioStreams.out, version, fetchLatestReleaseTag)
 		},
 	}
 }
@@ -302,7 +312,7 @@ func newUpdateCmd(ioStreams appIO) *cobra.Command {
 		Short: "Download and install the latest release",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			return cmdUpdate(ioStreams, force)
+			return cmdUpdate(cmd.Context(), ioStreams, version, force, fetchLatestReleaseTag)
 		},
 	}
 	cmd.Flags().BoolVar(&force, "force", false, "Force update even for dev/go-install builds")
@@ -321,14 +331,19 @@ func resolveSelfExecutable() (string, error) {
 	return resolved, nil
 }
 
-func fetchLatestReleaseTag(repo string, timeout time.Duration) (string, error) {
-	client := &http.Client{Timeout: timeout}
-	resp, err := client.Get("https://api.github.com/repos/" + repo + "/releases/latest")
+func fetchLatestReleaseTag(ctx context.Context, repo string, timeout time.Duration) (string, error) {
+	reqCtx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, "https://api.github.com/repos/"+repo+"/releases/latest", nil)
+	if err != nil {
+		return "", err
+	}
+	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
 		return "", err
 	}
 	defer resp.Body.Close()
-	if resp.StatusCode != 200 {
+	if resp.StatusCode != http.StatusOK {
 		return "", fmt.Errorf("GitHub API returned HTTP %d", resp.StatusCode)
 	}
 	var release struct {
@@ -343,20 +358,24 @@ func fetchLatestReleaseTag(repo string, timeout time.Duration) (string, error) {
 	return release.TagName, nil
 }
 
-var latestReleaseTag = fetchLatestReleaseTag
-
-func printVersion(w io.Writer) {
-	fmt.Fprintf(w, "ap-query version %s\n", version)
-	latest, _ := latestReleaseTag("jerrinot/ap-query", 3*time.Second)
-	if latest != "" && latest != version && latest != "v"+version {
+func printVersion(ctx context.Context, w io.Writer, curVersion string, fetchTag releaseFetcher) {
+	if fetchTag == nil {
+		fetchTag = fetchLatestReleaseTag
+	}
+	fmt.Fprintf(w, "ap-query version %s\n", curVersion)
+	latest, _ := fetchTag(ctx, "jerrinot/ap-query", 3*time.Second)
+	if latest != "" && latest != curVersion && latest != "v"+curVersion {
 		fmt.Fprintf(w, "A newer version is available: %s\n", latest)
 		fmt.Fprintf(w, "  https://github.com/jerrinot/ap-query/releases/latest\n")
 	}
 }
 
-func cmdUpdate(ioStreams appIO, force bool) error {
+func cmdUpdate(ctx context.Context, ioStreams appIO, curVersion string, force bool, fetchTag releaseFetcher) error {
 	ioStreams = ioStreams.withDefaults()
-	if version == "dev" && !force {
+	if fetchTag == nil {
+		fetchTag = fetchLatestReleaseTag
+	}
+	if curVersion == "dev" && !force {
 		return fmt.Errorf("cannot self-update a dev build; use 'go install' or download a release binary")
 	}
 
@@ -371,27 +390,31 @@ func cmdUpdate(ioStreams appIO, force bool) error {
 		return nil
 	}
 
-	latest, err := latestReleaseTag("jerrinot/ap-query", 3*time.Second)
+	latest, err := fetchTag(ctx, "jerrinot/ap-query", 3*time.Second)
 	if err != nil || latest == "" {
 		return fmt.Errorf("could not check latest version (network error?)")
 	}
 
-	if strings.TrimPrefix(version, "v") == strings.TrimPrefix(latest, "v") {
-		fmt.Fprintf(ioStreams.out, "ap-query %s is already the latest version.\n", version)
+	if strings.TrimPrefix(curVersion, "v") == strings.TrimPrefix(latest, "v") {
+		fmt.Fprintf(ioStreams.out, "ap-query %s is already the latest version.\n", curVersion)
 		return nil
 	}
 
-	fmt.Fprintf(ioStreams.out, "Updating ap-query %s → %s ...\n", version, latest)
+	fmt.Fprintf(ioStreams.out, "Updating ap-query %s → %s ...\n", curVersion, latest)
 
 	client := &http.Client{Timeout: 30 * time.Second}
 
 	checksumsURL := downloadURL(latest, "checksums.txt")
-	resp, err := client.Get(checksumsURL)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, checksumsURL, nil)
+	if err != nil {
+		return fmt.Errorf("downloading checksums: %w", err)
+	}
+	resp, err := client.Do(req)
 	if err != nil {
 		return fmt.Errorf("downloading checksums: %w", err)
 	}
 	defer resp.Body.Close()
-	if resp.StatusCode != 200 {
+	if resp.StatusCode != http.StatusOK {
 		return fmt.Errorf("downloading checksums: HTTP %d", resp.StatusCode)
 	}
 	checksums, err := parseChecksums(resp.Body)
@@ -405,7 +428,7 @@ func cmdUpdate(ioStreams appIO, force bool) error {
 		return fmt.Errorf("no checksum found for %s", archive)
 	}
 
-	archiveData, err := downloadAndVerify(downloadURL(latest, archive), expectedHash, client)
+	archiveData, err := downloadAndVerify(ctx, downloadURL(latest, archive), expectedHash, client)
 	if err != nil {
 		return err
 	}
@@ -420,7 +443,7 @@ func cmdUpdate(ioStreams appIO, force bool) error {
 	}
 
 	fmt.Fprintf(ioStreams.out, "Successfully updated to ap-query %s\n", latest)
-	updateInstalledSkills(ioStreams, execPath)
+	updateInstalledSkills(ctx, ioStreams, execPath, defaultAsprofLocator())
 	return nil
 }
 
@@ -463,7 +486,7 @@ func parseChecksums(r io.Reader) (map[string]string, error) {
 		return nil, err
 	}
 	result := make(map[string]string)
-	for _, line := range strings.Split(string(data), "\n") {
+	for line := range strings.Lines(string(data)) {
 		parts := strings.Fields(line)
 		if len(parts) != 2 {
 			continue
@@ -476,13 +499,17 @@ func parseChecksums(r io.Reader) (map[string]string, error) {
 	return result, nil
 }
 
-func downloadAndVerify(url, expectedHash string, client *http.Client) ([]byte, error) {
-	resp, err := client.Get(url)
+func downloadAndVerify(ctx context.Context, url, expectedHash string, client *http.Client) ([]byte, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+	if err != nil {
+		return nil, fmt.Errorf("downloading %s: %w", url, err)
+	}
+	resp, err := client.Do(req)
 	if err != nil {
 		return nil, fmt.Errorf("downloading %s: %w", url, err)
 	}
 	defer resp.Body.Close()
-	if resp.StatusCode != 200 {
+	if resp.StatusCode != http.StatusOK {
 		return nil, fmt.Errorf("downloading %s: HTTP %d", url, resp.StatusCode)
 	}
 

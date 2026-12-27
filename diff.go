@@ -1,10 +1,11 @@
 package main
 
 import (
+	"cmp"
 	"fmt"
 	"io"
 	"math"
-	"sort"
+	"slices"
 	"strings"
 
 	"github.com/spf13/cobra"
@@ -323,36 +324,20 @@ func computeDiff(before, after *stackFile, minDelta float64, top int, fqn bool) 
 		}
 	}
 
-	sort.Slice(res.regressions, func(i, j int) bool {
-		if res.regressions[i].delta != res.regressions[j].delta {
-			return res.regressions[i].delta > res.regressions[j].delta
-		}
-		return res.regressions[i].name < res.regressions[j].name
+	slices.SortFunc(res.regressions, func(a, b diffEntry) int {
+		return cmp.Or(cmp.Compare(b.delta, a.delta), cmp.Compare(a.name, b.name))
 	})
-	sort.Slice(res.improvements, func(i, j int) bool {
-		if res.improvements[i].delta != res.improvements[j].delta {
-			return res.improvements[i].delta < res.improvements[j].delta
-		}
-		return res.improvements[i].name < res.improvements[j].name
+	slices.SortFunc(res.improvements, func(a, b diffEntry) int {
+		return cmp.Or(cmp.Compare(a.delta, b.delta), cmp.Compare(a.name, b.name))
 	})
-	sort.Slice(res.added, func(i, j int) bool {
-		if res.added[i].after != res.added[j].after {
-			return res.added[i].after > res.added[j].after
-		}
-		return res.added[i].name < res.added[j].name
+	slices.SortFunc(res.added, func(a, b diffEntry) int {
+		return cmp.Or(cmp.Compare(b.after, a.after), cmp.Compare(a.name, b.name))
 	})
-	sort.Slice(res.removed, func(i, j int) bool {
-		if res.removed[i].before != res.removed[j].before {
-			return res.removed[i].before > res.removed[j].before
-		}
-		return res.removed[i].name < res.removed[j].name
+	slices.SortFunc(res.removed, func(a, b diffEntry) int {
+		return cmp.Or(cmp.Compare(b.before, a.before), cmp.Compare(a.name, b.name))
 	})
-	sort.Slice(res.all, func(i, j int) bool {
-		ai, aj := math.Abs(res.all[i].delta), math.Abs(res.all[j].delta)
-		if ai != aj {
-			return ai > aj
-		}
-		return res.all[i].name < res.all[j].name
+	slices.SortFunc(res.all, func(a, b diffEntry) int {
+		return cmp.Or(cmp.Compare(math.Abs(b.delta), math.Abs(a.delta)), cmp.Compare(a.name, b.name))
 	})
 
 	res.regressions = res.regressions[:truncate(len(res.regressions), top)]

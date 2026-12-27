@@ -1,9 +1,10 @@
 package main
 
 import (
+	"cmp"
 	"fmt"
 	"io"
-	"sort"
+	"slices"
 
 	"github.com/spf13/cobra"
 )
@@ -55,11 +56,8 @@ func computeThreads(sf *stackFile) (ranked []threadEntry, noThread int, hasThrea
 	for name, cnt := range threadCounts {
 		ranked = append(ranked, threadEntry{name, cnt})
 	}
-	sort.Slice(ranked, func(i, j int) bool {
-		if ranked[i].samples != ranked[j].samples {
-			return ranked[i].samples > ranked[j].samples
-		}
-		return ranked[i].name < ranked[j].name
+	slices.SortFunc(ranked, func(a, b threadEntry) int {
+		return cmp.Or(cmp.Compare(b.samples, a.samples), cmp.Compare(a.name, b.name))
 	})
 	return
 }
@@ -183,11 +181,8 @@ func groupThreadsWith(entries []threadEntry, assignments map[string]string) []th
 	for name, a := range m {
 		groups = append(groups, threadGroupEntry{name, a.threads, a.samples})
 	}
-	sort.Slice(groups, func(i, j int) bool {
-		if groups[i].samples != groups[j].samples {
-			return groups[i].samples > groups[j].samples
-		}
-		return groups[i].name < groups[j].name
+	slices.SortFunc(groups, func(a, b threadGroupEntry) int {
+		return cmp.Or(cmp.Compare(b.samples, a.samples), cmp.Compare(a.name, b.name))
 	})
 	return groups
 }

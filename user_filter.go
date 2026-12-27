@@ -2,7 +2,7 @@ package main
 
 import (
 	"fmt"
-	"sort"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -127,7 +127,7 @@ func checkUserType(counts map[string]int, name string) error {
 	for k := range counts {
 		names = append(names, displayUserText(k))
 	}
-	sort.Strings(names)
+	slices.Sort(names)
 	return fmt.Errorf("user event %q not found (available: %s)", name, strings.Join(names, ", "))
 }
 

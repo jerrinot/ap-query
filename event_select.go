@@ -1,26 +1,17 @@
 package main
 
 import (
+	"cmp"
 	"fmt"
 	"io"
-	"sort"
+	"slices"
 	"strings"
 )
 
 var validEventTypes = []string{"cpu", "wall", "alloc", "lock"}
 
-var eventOrder map[string]int
-
-func init() {
-	eventOrder = make(map[string]int, len(validEventTypes))
-	for i, e := range validEventTypes {
-		eventOrder[e] = i
-	}
-}
-
 func isKnownEventType(s string) bool {
-	_, ok := eventOrder[s]
-	return ok
+	return slices.Contains(validEventTypes, s)
 }
 
 func validEventTypesString() string {
@@ -183,21 +174,18 @@ func sortEventCounts(counts map[string]int) []eventCount {
 	for name, samples := range counts {
 		ranked = append(ranked, eventCount{name: name, samples: samples})
 	}
-	sort.Slice(ranked, func(i, j int) bool {
-		if ranked[i].samples != ranked[j].samples {
-			return ranked[i].samples > ranked[j].samples
-		}
-		ri, rj := eventRank(ranked[i].name), eventRank(ranked[j].name)
-		if ri != rj {
-			return ri < rj
-		}
-		return ranked[i].name < ranked[j].name
+	slices.SortFunc(ranked, func(a, b eventCount) int {
+		return cmp.Or(
+			cmp.Compare(b.samples, a.samples),
+			cmp.Compare(eventRank(a.name), eventRank(b.name)),
+			cmp.Compare(a.name, b.name),
+		)
 	})
 	return ranked
 }
 
 func eventRank(name string) int {
-	if rank, ok := eventOrder[name]; ok {
+	if rank := slices.Index(validEventTypes, name); rank >= 0 {
 		return rank
 	}
 	return 99
@@ -231,7 +219,7 @@ func sortedEventNames(counts map[string]int) []string {
 			names = append(names, name)
 		}
 	}
-	sort.Strings(names)
+	slices.Sort(names)
 	return names
 }
 

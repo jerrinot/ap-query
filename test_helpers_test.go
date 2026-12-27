@@ -3,7 +3,6 @@ package main
 import (
 	"bytes"
 	"io"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -58,19 +57,6 @@ func runCLIForTest(t *testing.T, args []string, stdin io.Reader) (int, string, s
 	var stderr bytes.Buffer
 	exitCode := runCLI(args, appIO{in: stdin, out: &stdout, err: &stderr})
 	return exitCode, stdout.String(), stderr.String()
-}
-
-// isolateAsprofDiscovery makes findAsprof see only the given home directory: nothing on PATH
-// and no system directories. It restores the seams when the test ends.
-func isolateAsprofDiscovery(t *testing.T, home string) {
-	t.Helper()
-	t.Setenv("HOME", home)
-	origLookPath, origSystemDirs := lookPath, asprofSystemDirs
-	lookPath = func(string) (string, error) { return "", exec.ErrNotFound }
-	asprofSystemDirs = nil
-	t.Cleanup(func() {
-		lookPath, asprofSystemDirs = origLookPath, origSystemDirs
-	})
 }
 
 func jfrFixture(name string) string {

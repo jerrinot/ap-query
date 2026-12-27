@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"regexp"
 	"slices"
-	"sort"
 	"time"
 )
 
@@ -113,7 +112,10 @@ func (idx *spanIndex) contains(tid uint64, nanos int64) bool {
 		return false
 	}
 	// last boundary <= nanos
-	i := sort.Search(len(in.bounds), func(i int) bool { return in.bounds[i] > nanos }) - 1
+	i, found := slices.BinarySearch(in.bounds, nanos)
+	if !found {
+		i--
+	}
 	return i >= 0 && in.depth[i] > 0
 }
 

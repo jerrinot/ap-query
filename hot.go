@@ -1,9 +1,10 @@
 package main
 
 import (
+	"cmp"
 	"fmt"
 	"io"
-	"sort"
+	"slices"
 
 	"github.com/spf13/cobra"
 )
@@ -139,27 +140,23 @@ func computeHot(sf *stackFile, fqn bool) []hotEntry {
 			totalCount: tc,
 		})
 	}
-	sort.Slice(ranked, func(i, j int) bool {
-		if ranked[i].selfCount != ranked[j].selfCount {
-			return ranked[i].selfCount > ranked[j].selfCount
-		}
-		if ranked[i].totalCount != ranked[j].totalCount {
-			return ranked[i].totalCount > ranked[j].totalCount
-		}
-		return ranked[i].name < ranked[j].name
+	slices.SortFunc(ranked, func(a, b hotEntry) int {
+		return cmp.Or(
+			cmp.Compare(b.selfCount, a.selfCount),
+			cmp.Compare(b.totalCount, a.totalCount),
+			cmp.Compare(a.name, b.name),
+		)
 	})
 	return ranked
 }
 
 func sortHotByTotal(entries []hotEntry) {
-	sort.Slice(entries, func(i, j int) bool {
-		if entries[i].totalCount != entries[j].totalCount {
-			return entries[i].totalCount > entries[j].totalCount
-		}
-		if entries[i].selfCount != entries[j].selfCount {
-			return entries[i].selfCount > entries[j].selfCount
-		}
-		return entries[i].name < entries[j].name
+	slices.SortFunc(entries, func(a, b hotEntry) int {
+		return cmp.Or(
+			cmp.Compare(b.totalCount, a.totalCount),
+			cmp.Compare(b.selfCount, a.selfCount),
+			cmp.Compare(a.name, b.name),
+		)
 	})
 }
 

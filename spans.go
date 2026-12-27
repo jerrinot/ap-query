@@ -1,9 +1,10 @@
 package main
 
 import (
+	"cmp"
 	"fmt"
 	"io"
-	"sort"
+	"slices"
 	"strings"
 	"time"
 
@@ -119,13 +120,12 @@ func samplesInSpans(spans []spanEvent, events []timedEvent, stats map[string]*sp
 			continue
 		}
 		// ends before starts at equal times, so a span [a, b) does not cover a sample at b
-		sort.Slice(bounds, func(i, j int) bool {
-			if bounds[i].nanos != bounds[j].nanos {
-				return bounds[i].nanos < bounds[j].nanos
-			}
-			return bounds[i].delta < bounds[j].delta
+		slices.SortFunc(bounds, func(a, b boundary) int {
+			return cmp.Or(cmp.Compare(a.nanos, b.nanos), cmp.Compare(a.delta, b.delta))
 		})
-		sort.Slice(samples, func(i, j int) bool { return samples[i].offsetNanos < samples[j].offsetNanos })
+		slices.SortFunc(samples, func(a, b timedEvent) int {
+			return cmp.Compare(a.offsetNanos, b.offsetNanos)
+		})
 		open := make(map[string]int)
 		b := 0
 		for _, e := range samples {
@@ -178,14 +178,12 @@ func cmdSpansSummary(w io.Writer, parsed *parsedProfile, eventType string, event
 	for _, st := range stats {
 		rows = append(rows, st)
 	}
-	sort.Slice(rows, func(i, j int) bool {
-		if rows[i].samples != rows[j].samples {
-			return rows[i].samples > rows[j].samples
-		}
-		if rows[i].total != rows[j].total {
-			return rows[i].total > rows[j].total
-		}
-		return rows[i].tag < rows[j].tag
+	slices.SortFunc(rows, func(a, b *spanTagStats) int {
+		return cmp.Or(
+			cmp.Compare(b.samples, a.samples),
+			cmp.Compare(b.total, a.total),
+			cmp.Compare(a.tag, b.tag),
+		)
 	})
 
 	totalSamples := sumEventWeights(events)
@@ -216,11 +214,11 @@ func cmdSpansList(w io.Writer, parsed *parsedProfile, filter *spanFilter, top in
 		fmt.Fprintln(w, "No spans match.")
 		return
 	}
-	sort.Slice(spans, func(i, j int) bool {
-		if spans[i].durationNanos != spans[j].durationNanos {
-			return spans[i].durationNanos > spans[j].durationNanos
-		}
-		return spans[i].offsetNanos < spans[j].offsetNanos
+	slices.SortFunc(spans, func(a, b *spanEvent) int {
+		return cmp.Or(
+			cmp.Compare(b.durationNanos, a.durationNanos),
+			cmp.Compare(a.offsetNanos, b.offsetNanos),
+		)
 	})
 	fmt.Fprintf(w, "Spans: %d, longest first (start is UTC, offset is from recording start)\n", len(spans))
 	fmt.Fprintf(w, "%-24s %-9s %-9s %-24s %s\n", "start", "offset", "duration", "thread", "tag")
@@ -264,11 +262,8 @@ func formatPools(byPool map[string]int) string {
 	for name, n := range byPool {
 		rows = append(rows, kv{name, n})
 	}
-	sort.Slice(rows, func(i, j int) bool {
-		if rows[i].n != rows[j].n {
-			return rows[i].n > rows[j].n
-		}
-		return rows[i].name < rows[j].name
+	slices.SortFunc(rows, func(a, b kv) int {
+		return cmp.Or(cmp.Compare(b.n, a.n), cmp.Compare(a.name, b.name))
 	})
 	parts := make([]string, 0, len(rows))
 	for i, r := range rows {

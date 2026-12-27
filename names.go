@@ -1,10 +1,11 @@
 package main
 
 import (
+	"cmp"
 	"fmt"
 	"io"
 	"regexp"
-	"sort"
+	"slices"
 	"strings"
 )
 
@@ -287,11 +288,8 @@ func suggestMethods(sf *stackFile, pattern string) ([]string, bool) {
 		}
 		ranked = append(ranked, entry{name, m.score})
 	}
-	sort.Slice(ranked, func(i, j int) bool {
-		if ranked[i].score != ranked[j].score {
-			return ranked[i].score < ranked[j].score
-		}
-		return ranked[i].name < ranked[j].name
+	slices.SortFunc(ranked, func(a, b entry) int {
+		return cmp.Or(cmp.Compare(a.score, b.score), cmp.Compare(a.name, b.name))
 	})
 	if len(ranked) > 5 {
 		ranked = ranked[:5]

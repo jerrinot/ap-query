@@ -178,19 +178,15 @@ func TestIsKnownEventType(t *testing.T) {
 	}
 }
 
-func TestValidEventTypesMatchEventOrder(t *testing.T) {
+func TestEventRankMatchesValidEventTypes(t *testing.T) {
 	t.Parallel()
-	if len(validEventTypes) != len(eventOrder) {
-		t.Fatalf("validEventTypes has %d entries, eventOrder has %d", len(validEventTypes), len(eventOrder))
-	}
 	for i, et := range validEventTypes {
-		rank, ok := eventOrder[et]
-		if !ok {
-			t.Errorf("eventOrder missing %q", et)
+		if got := eventRank(et); got != i {
+			t.Errorf("eventRank(%q) = %d, want %d", et, got, i)
 		}
-		if rank != i {
-			t.Errorf("eventOrder[%q] = %d, want %d", et, rank, i)
-		}
+	}
+	if got := eventRank("branch-misses"); got <= len(validEventTypes) {
+		t.Errorf("eventRank(unknown) = %d, want > %d", got, len(validEventTypes))
 	}
 }
 
