@@ -7,6 +7,7 @@ import (
 )
 
 func TestResolveEventTypeSingleAutoSelect(t *testing.T) {
+	t.Parallel()
 	got, reason := resolveEventType("cpu", false, map[string]int{"wall": 11})
 	if got != "wall" {
 		t.Errorf("resolveEventType(cpu, auto, wall-only) = %q, want wall", got)
@@ -17,6 +18,7 @@ func TestResolveEventTypeSingleAutoSelect(t *testing.T) {
 }
 
 func TestResolveEventTypeKeepsRequestedWhenPresent(t *testing.T) {
+	t.Parallel()
 	got, reason := resolveEventType("cpu", false, map[string]int{"cpu": 1, "wall": 100})
 	if got != "cpu" {
 		t.Errorf("resolveEventType(cpu, auto, cpu+wall) = %q, want cpu", got)
@@ -27,6 +29,7 @@ func TestResolveEventTypeKeepsRequestedWhenPresent(t *testing.T) {
 }
 
 func TestResolveEventTypeFallsBackToDominant(t *testing.T) {
+	t.Parallel()
 	got, reason := resolveEventType("cpu", false, map[string]int{"alloc": 20, "wall": 10})
 	if got != "alloc" {
 		t.Errorf("resolveEventType(cpu, auto, alloc+wall) = %q, want alloc", got)
@@ -37,6 +40,7 @@ func TestResolveEventTypeFallsBackToDominant(t *testing.T) {
 }
 
 func TestResolveEventTypeExplicitWins(t *testing.T) {
+	t.Parallel()
 	got, reason := resolveEventType("cpu", true, map[string]int{"wall": 99})
 	if got != "cpu" {
 		t.Errorf("resolveEventType(cpu, explicit, wall-only) = %q, want cpu", got)
@@ -47,6 +51,7 @@ func TestResolveEventTypeExplicitWins(t *testing.T) {
 }
 
 func TestResolveEventTypeForDiffUsesCommonEvents(t *testing.T) {
+	t.Parallel()
 	got, reason := resolveEventTypeForDiff(
 		"cpu",
 		false,
@@ -62,6 +67,7 @@ func TestResolveEventTypeForDiffUsesCommonEvents(t *testing.T) {
 }
 
 func TestResolveEventTypeForDiffNoCommon(t *testing.T) {
+	t.Parallel()
 	got, reason := resolveEventTypeForDiff(
 		"cpu",
 		false,
@@ -77,6 +83,7 @@ func TestResolveEventTypeForDiffNoCommon(t *testing.T) {
 }
 
 func TestResolveEventTypeForDiffOneSidedMetadataKeepsRequested(t *testing.T) {
+	t.Parallel()
 	got, reason := resolveEventTypeForDiff(
 		"cpu",
 		false,
@@ -92,6 +99,7 @@ func TestResolveEventTypeForDiffOneSidedMetadataKeepsRequested(t *testing.T) {
 }
 
 func TestPrintEventSelectionForSingle(t *testing.T) {
+	t.Parallel()
 	var buf bytes.Buffer
 	printEventSelectionForSingle(&buf, "cpu", eventReasonDefaultPresent, map[string]int{"cpu": 200, "wall": 50, "alloc": 20})
 	out := buf.String()
@@ -105,6 +113,7 @@ func TestPrintEventSelectionForSingle(t *testing.T) {
 }
 
 func TestPrintEventSelectionForDiff(t *testing.T) {
+	t.Parallel()
 	var buf bytes.Buffer
 	printEventSelectionForDiff(
 		&buf,
@@ -130,6 +139,7 @@ func TestPrintEventSelectionForDiff(t *testing.T) {
 }
 
 func TestPrintEventSelectionForDiffOneSidedWarning(t *testing.T) {
+	t.Parallel()
 	var buf bytes.Buffer
 	printEventSelectionForDiff(
 		&buf,
@@ -155,6 +165,7 @@ func TestPrintEventSelectionForDiffOneSidedWarning(t *testing.T) {
 }
 
 func TestIsKnownEventType(t *testing.T) {
+	t.Parallel()
 	for _, et := range validEventTypes {
 		if !isKnownEventType(et) {
 			t.Errorf("isKnownEventType(%q) = false, want true", et)
@@ -168,6 +179,7 @@ func TestIsKnownEventType(t *testing.T) {
 }
 
 func TestValidEventTypesMatchEventOrder(t *testing.T) {
+	t.Parallel()
 	if len(validEventTypes) != len(eventOrder) {
 		t.Fatalf("validEventTypes has %d entries, eventOrder has %d", len(validEventTypes), len(eventOrder))
 	}
@@ -183,6 +195,7 @@ func TestValidEventTypesMatchEventOrder(t *testing.T) {
 }
 
 func TestValidEventTypesString(t *testing.T) {
+	t.Parallel()
 	got := validEventTypesString()
 	want := "cpu, wall, alloc, lock"
 	if got != want {
@@ -191,6 +204,7 @@ func TestValidEventTypesString(t *testing.T) {
 }
 
 func TestJFRTraceAutoSelectSingleEvent(t *testing.T) {
+	t.Parallel()
 	path := jfrFixture("wall.jfr")
 	parsed, err := parseJFRData(path, nil, parseOpts{})
 	if err != nil {

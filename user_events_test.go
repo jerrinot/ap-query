@@ -17,6 +17,7 @@ import (
 const userFixture = "testdata/user-events.jfr"
 
 func TestUserEventsCLI(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		cmd          string
 		flags        []string
@@ -51,6 +52,7 @@ func TestUserEventsCLI(t *testing.T) {
 }
 
 func TestUserEventsErrors(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct{ args, want string }{
 		{"user-events testdata/cpu.pb.gz", "requires a JFR"},
 		{"user-events missing.jfr", "no such file"},
@@ -86,6 +88,7 @@ func TestUserEventsErrors(t *testing.T) {
 }
 
 func TestUserEventsScript(t *testing.T) {
+	t.Parallel()
 	code, out, errOut := runCLIForTest(t, []string{"script", "-c", `
 p = open("testdata/user-events.jfr")
 u = p.user_events("demo.write")
@@ -110,6 +113,7 @@ print(len(p.filter(lambda s: False).during("demo.write").stacks))
 }
 
 func TestUserEventsMultiChunk(t *testing.T) {
+	t.Parallel()
 	// The second JVM registers the same names in reverse order and uses
 	// a different worker. Each chunk has its own clock and constant pools.
 	first, err := os.ReadFile(userFixture)
@@ -155,6 +159,7 @@ func TestUserEventsMultiChunk(t *testing.T) {
 }
 
 func TestUserEventsScriptErrors(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct{ expr, want string }{
 		{"p.during('demo.write', min_duration='bad')", "min_duration"},
 		{"p.during('demo.write', min_duration='3ms', max_duration='2ms')", "max_duration"},
@@ -174,6 +179,7 @@ func TestUserEventsScriptErrors(t *testing.T) {
 }
 
 func TestTimelinePartialBucket(t *testing.T) {
+	t.Parallel()
 	// 800ms falls in the first 1s bucket even if the last bucket is only 0.5s.
 	parsed := &parsedProfile{spanNanos: 1_500_000_000, timedEvents: map[string][]timedEvent{
 		"cpu": {{offsetNanos: 800_000_000, weight: 7}},
@@ -189,6 +195,7 @@ func TestTimelinePartialBucket(t *testing.T) {
 }
 
 func TestUserEventsOnly(t *testing.T) {
+	t.Parallel()
 	const file = "testdata/user-events-only.jfr"
 	code, out, errOut := runCLIForTest(t, []string{"events", file}, nil)
 	if code != 0 || strings.Join(strings.Fields(out), " ") != "USER EVENT COUNT demo.write 3 demo.raw 1 demo.split 1" {
@@ -209,6 +216,7 @@ print(len(open(p.path, start="0s").user_events()))
 }
 
 func TestUserEventOverlayScope(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		flags []string
 		want  string
@@ -237,6 +245,7 @@ func TestUserEventOverlayScope(t *testing.T) {
 }
 
 func TestUserEventsListOrder(t *testing.T) {
+	t.Parallel()
 	o := userOptions{order: "sequence", list: true}
 	events := []userEvent{
 		{offsetNanos: 2, data: "sequence=9007199254740993"},
@@ -258,6 +267,7 @@ func TestUserEventsListOrder(t *testing.T) {
 }
 
 func TestUserEventSummaryMissingField(t *testing.T) {
+	t.Parallel()
 	o := userOptions{group: "key"}
 	events := []userEvent{{data: "key=<missing> dur_ns=5"}, {data: "key=\"\""}, {data: "other=0"}}
 	var outBuf bytes.Buffer
@@ -271,6 +281,7 @@ func TestUserEventSummaryMissingField(t *testing.T) {
 }
 
 func TestUserEventTimelineScopeEnd(t *testing.T) {
+	t.Parallel()
 	// Include writes exactly on both sides of the last bucket, plus one
 	// beyond the scope but still inside the nominal 200ms bucket.
 	events := []timedEvent{{offsetNanos: 200_000_000, stackKey: "A", frames: []string{"A"}, lines: []uint32{0}, weight: 1}}
@@ -297,6 +308,7 @@ print(b.start, b.end, b.profile.duration, len(b.profile.user_events("demo.write"
 }
 
 func TestTimelineNanosecondWindow(t *testing.T) {
+	t.Parallel()
 	events := []timedEvent{{offsetNanos: 10, stackKey: "A", frames: []string{"A"}, lines: []uint32{0}, weight: 1}}
 	parsed := &parsedProfile{timedEvents: map[string][]timedEvent{"cpu": events}, spanNanos: 11}
 	p := newStarlarkProfile(buildStackFileFromTimed(events), parsed, "cpu", "test.jfr")
@@ -312,6 +324,7 @@ for bs in [p.timeline(buckets=5), p.timeline()]:
 }
 
 func TestUserEventsStackCommands(t *testing.T) {
+	t.Parallel()
 	for _, cmd := range []string{"tree", "trace", "callers", "lines", "filter", "collapse"} {
 		t.Run(cmd, func(t *testing.T) {
 			args := []string{cmd, userFixture, "--during", "demo.write", "--where", "table=my trades"}
@@ -331,6 +344,7 @@ func TestUserEventsStackCommands(t *testing.T) {
 }
 
 func TestUserEventNoRecords(t *testing.T) {
+	t.Parallel()
 	code, out, errOut := runCLIForTest(t, []string{"user-events", "testdata/cpu.jfr"}, nil)
 	if code != 0 || out != "No user events match.\n" {
 		t.Fatalf("expected empty selection: %s %s", out, errOut)
@@ -342,6 +356,7 @@ func TestUserEventNoRecords(t *testing.T) {
 }
 
 func TestUserEventScriptLazy(t *testing.T) {
+	t.Parallel()
 	parsed, err := parseJFRData(userFixture, allEventTypes(), parseOpts{})
 	if err != nil {
 		t.Fatal(err)
@@ -363,6 +378,7 @@ print(len(p.split(["10ms"])[1].user_events("demo.write")))
 }
 
 func TestUserEventSummaryOverflow(t *testing.T) {
+	t.Parallel()
 	opts := userOptions{}
 	err := opts.printSummary(io.Discard, []userEvent{{name: "work", data: "dur_ns=9223372036854775807"}, {name: "work", data: "dur_ns=1"}})
 	if err == nil || !strings.Contains(err.Error(), "overflows") {
@@ -371,6 +387,7 @@ func TestUserEventSummaryOverflow(t *testing.T) {
 }
 
 func TestUserEventsTop(t *testing.T) {
+	t.Parallel()
 	events := []userEvent{
 		{offsetNanos: 8, data: "n=-4"},
 		{offsetNanos: 7, data: "other=0"},
@@ -455,6 +472,7 @@ func TestUserEventsTopLargeIntegers(t *testing.T) {
 }
 
 func TestUserEventsSortLargeExponents(t *testing.T) {
+	t.Parallel()
 	events := []userEvent{{data: "n=9"}, {data: "n=1e400"}, {data: "n=1e300"}, {data: "n=1e350"}}
 	rows, err := (&userOptions{order: "n"}).listRows(events)
 	if err != nil {
@@ -468,6 +486,7 @@ func TestUserEventsSortLargeExponents(t *testing.T) {
 }
 
 func TestTimelineOverlayWithoutSamples(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		flags string
 		want  string
@@ -494,6 +513,7 @@ func TestTimelineOverlayWithoutSamples(t *testing.T) {
 }
 
 func TestTimelineTopKeepsOverlayOnlyBuckets(t *testing.T) {
+	t.Parallel()
 	p := &parsedProfile{
 		spanNanos:   4_000_000_000,
 		timedEvents: map[string][]timedEvent{"cpu": {{offsetNanos: 2_500_000_000, weight: 5}}},
@@ -525,6 +545,7 @@ func TestTimelineTopKeepsOverlayOnlyBuckets(t *testing.T) {
 }
 
 func TestScriptTimelineWithoutSamples(t *testing.T) {
+	t.Parallel()
 	code, out, errOut := runCLIForTest(t, []string{"script", "-c", `
 p = open("testdata/user-events-only.jfr")
 print([(b.samples, len(b.profile.user_events("demo.write"))) for b in p.timeline(buckets=1)])
@@ -546,6 +567,7 @@ print(len(open("testdata/cpu.jfr").filter(lambda s: False).timeline(buckets=1)))
 }
 
 func TestUserEventsExactOrder(t *testing.T) {
+	t.Parallel()
 	for _, pair := range [][2]string{
 		{"18446744073709551616", "18446744073709551617"},
 		{"-18446744073709551617", "-18446744073709551616"},
@@ -578,6 +600,7 @@ func TestUserEventsExactOrder(t *testing.T) {
 }
 
 func TestUserEventGroupLabels(t *testing.T) {
+	t.Parallel()
 	o := userOptions{group: "key"}
 	events := []userEvent{
 		{data: "key=\"\" dur_ns=1"},
@@ -610,6 +633,7 @@ func TestUserEventGroupLabels(t *testing.T) {
 }
 
 func TestUserEventsEqualNumericKeys(t *testing.T) {
+	t.Parallel()
 	for _, values := range [][]string{
 		{"-0.00", "0e+21", "0", "+.0"},
 		{"01.00", "1e0", "1", "1000e-3"},

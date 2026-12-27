@@ -291,6 +291,40 @@ func hideFramesInTimedEvents(events []timedEvent, hide *regexp.Regexp) []timedEv
 
 const maxTimelineBuckets = 10_000
 
+type timelineGrid struct {
+	origin     int64
+	span       int64
+	numBuckets int
+	width      int64
+	overlay    overlayColumns
+}
+
+func buildTimelineGrid(origin, span int64, buckets int, resolution string, userEvents []userEvent, overlays []string, thread string, fromNanos, toNanos int64) (timelineGrid, error) {
+	numBuckets, width, err := computeBucketWidth(span, buckets, resolution)
+	if err != nil {
+		return timelineGrid{}, err
+	}
+	if numBuckets > maxTimelineBuckets {
+		return timelineGrid{}, fmt.Errorf("bucket count %d exceeds maximum (%d); use a larger --resolution or fewer --buckets", numBuckets, maxTimelineBuckets)
+	}
+	g := timelineGrid{
+		origin:     origin,
+		span:       span,
+		numBuckets: numBuckets,
+		width:      width,
+	}
+	g.overlay = makeOverlays(userEvents, overlays, thread, fromNanos, toNanos, numBuckets, g.bucket)
+	return g, nil
+}
+
+func (g timelineGrid) bucket(offsetNanos int64) int {
+	return timelineBucket(offsetNanos, g.origin, g.width, g.numBuckets)
+}
+
+func (g timelineGrid) label(i int) string {
+	return timelineBucketRange(g.origin, g.span, g.width, i, g.numBuckets).label()
+}
+
 func cmdTimeline(ioStreams appIO, parsed *parsedProfile, opts timelineOpts) error {
 	ioStreams = ioStreams.withDefaults()
 	fromNanos, toNanos := opts.window.bounds()
@@ -328,27 +362,19 @@ func cmdTimeline(ioStreams appIO, parsed *parsedProfile, opts timelineOpts) erro
 		return nil
 	}
 
-	numBuckets, bucketWidth, err := computeBucketWidth(bucketSpan, opts.buckets, opts.resolution)
+	grid, err := buildTimelineGrid(bucketOrigin, bucketSpan, opts.buckets, opts.resolution, parsed.userEvents, opts.overlays, opts.thread, fromNanos, toNanos)
 	if err != nil {
 		return err
 	}
-	if numBuckets > maxTimelineBuckets {
-		return fmt.Errorf("bucket count %d exceeds maximum (%d); use a larger --resolution or fewer --buckets", numBuckets, maxTimelineBuckets)
-	}
 
-	bucketCounts := make([]int, numBuckets)
+	bucketCounts := make([]int, grid.numBuckets)
 	var perBucket [][]int
 	if opts.topMethod {
-		perBucket = make([][]int, numBuckets)
+		perBucket = make([][]int, grid.numBuckets)
 	}
-
-	assignBucket := func(offsetNanos int64) int {
-		return timelineBucket(offsetNanos, bucketOrigin, bucketWidth, numBuckets)
-	}
-	overlay := makeOverlays(parsed.userEvents, opts.overlays, opts.thread, fromNanos, toNanos, numBuckets, assignBucket)
 
 	for i := range events {
-		idx := assignBucket(events[i].offsetNanos)
+		idx := grid.bucket(events[i].offsetNanos)
 		bucketCounts[idx] += events[i].weight
 		if opts.topMethod {
 			perBucket[idx] = append(perBucket[idx], i)
@@ -357,9 +383,9 @@ func cmdTimeline(ioStreams appIO, parsed *parsedProfile, opts timelineOpts) erro
 
 	var totalBucketCounts []int
 	if opts.pct {
-		totalBucketCounts = make([]int, numBuckets)
+		totalBucketCounts = make([]int, grid.numBuckets)
 		for i := range preMethodEvents {
-			idx := assignBucket(preMethodEvents[i].offsetNanos)
+			idx := grid.bucket(preMethodEvents[i].offsetNanos)
 			totalBucketCounts[idx] += preMethodEvents[i].weight
 		}
 	}
@@ -371,7 +397,7 @@ func cmdTimeline(ioStreams appIO, parsed *parsedProfile, opts timelineOpts) erro
 		}
 		var nonEmpty []idxCount
 		for i, c := range bucketCounts {
-			if c > 0 || overlay.hasEvents(i) {
+			if c > 0 || grid.overlay.hasEvents(i) {
 				nonEmpty = append(nonEmpty, idxCount{i, c})
 			}
 		}
@@ -385,14 +411,14 @@ func cmdTimeline(ioStreams appIO, parsed *parsedProfile, opts timelineOpts) erro
 		}
 		sort.Ints(iterBuckets)
 	} else {
-		iterBuckets = make([]int, numBuckets)
+		iterBuckets = make([]int, grid.numBuckets)
 		for i := range iterBuckets {
 			iterBuckets[i] = i
 		}
 	}
 
 	header := fmt.Sprintf("Duration: %s  Buckets: %d (%s each)  Event: %s",
-		formatDuration(bucketSpan), numBuckets, formatBucketWidth(bucketWidth), opts.eventType)
+		formatDuration(grid.span), grid.numBuckets, formatBucketWidth(grid.width), opts.eventType)
 	if opts.topN > 0 {
 		header += fmt.Sprintf("  Top: %d", opts.topN)
 	}
@@ -407,7 +433,7 @@ func cmdTimeline(ioStreams appIO, parsed *parsedProfile, opts timelineOpts) erro
 	// Peak threshold (>2x median) is computed across all buckets.
 	sortedCounts := slices.Clone(bucketCounts)
 	sort.Ints(sortedCounts)
-	peakThreshold := sortedCounts[numBuckets/2] * 2
+	peakThreshold := sortedCounts[grid.numBuckets/2] * 2
 
 	// Bar scale uses only the displayed buckets.
 	maxCount := 0
@@ -424,14 +450,14 @@ func cmdTimeline(ioStreams appIO, parsed *parsedProfile, opts timelineOpts) erro
 		valueCol = "    Pct"
 	}
 	if opts.topMethod {
-		fmt.Fprintf(ioStreams.out, "%-17s %7s%s  %-40s  %s\n", "Time", valueCol, overlay.header(), "", "Hot Method (self)")
+		fmt.Fprintf(ioStreams.out, "%-17s %7s%s  %-40s  %s\n", "Time", valueCol, grid.overlay.header(), "", "Hot Method (self)")
 	} else {
-		fmt.Fprintf(ioStreams.out, "%-17s %7s%s\n", "Time", valueCol, overlay.header())
+		fmt.Fprintf(ioStreams.out, "%-17s %7s%s\n", "Time", valueCol, grid.overlay.header())
 	}
 
 	const barWidth = 40
 	for _, i := range iterBuckets {
-		timeLabel := timelineBucketRange(bucketOrigin, bucketSpan, bucketWidth, i, numBuckets).label()
+		timeLabel := grid.label(i)
 		count := bucketCounts[i]
 
 		var valueStr string
@@ -481,9 +507,9 @@ func cmdTimeline(ioStreams appIO, parsed *parsedProfile, opts timelineOpts) erro
 		}
 
 		if opts.topMethod {
-			fmt.Fprintf(ioStreams.out, "%-17s %s%s  %-40s%s%s\n", timeLabel, valueStr, overlay.row(i), bar, topMethodStr, peak)
+			fmt.Fprintf(ioStreams.out, "%-17s %s%s  %-40s%s%s\n", timeLabel, valueStr, grid.overlay.row(i), bar, topMethodStr, peak)
 		} else {
-			fmt.Fprintf(ioStreams.out, "%-17s %s%s  %s%s\n", timeLabel, valueStr, overlay.row(i), bar, peak)
+			fmt.Fprintf(ioStreams.out, "%-17s %s%s  %s%s\n", timeLabel, valueStr, grid.overlay.row(i), bar, peak)
 		}
 	}
 	return nil
@@ -513,41 +539,34 @@ func cmdTimelineCompare(ioStreams appIO, parsed *parsedProfile, opts timelineCom
 	leftEvents = filterTimedEventsWithReport(ioStreams.err, leftEvents, opts.noIdle, opts.thread, opts.leftEvent)
 	rightEvents = filterTimedEventsWithReport(ioStreams.err, rightEvents, opts.noIdle, opts.thread, opts.rightEvent)
 
-	numBuckets, bucketWidth, err := computeBucketWidth(bucketSpan, opts.buckets, opts.resolution)
+	grid, err := buildTimelineGrid(bucketOrigin, bucketSpan, opts.buckets, opts.resolution, parsed.userEvents, opts.overlays, opts.thread, fromNanos, toNanos)
 	if err != nil {
 		return err
 	}
-	if numBuckets > maxTimelineBuckets {
-		return fmt.Errorf("bucket count %d exceeds maximum (%d); use a larger --resolution or fewer --buckets", numBuckets, maxTimelineBuckets)
-	}
 
-	leftCounts := make([]int, numBuckets)
-	rightCounts := make([]int, numBuckets)
-	assignBucket := func(offsetNanos int64) int {
-		return timelineBucket(offsetNanos, bucketOrigin, bucketWidth, numBuckets)
-	}
-	overlay := makeOverlays(parsed.userEvents, opts.overlays, opts.thread, fromNanos, toNanos, numBuckets, assignBucket)
+	leftCounts := make([]int, grid.numBuckets)
+	rightCounts := make([]int, grid.numBuckets)
 
 	leftTotal := 0
 	for i := range leftEvents {
-		idx := assignBucket(leftEvents[i].offsetNanos)
+		idx := grid.bucket(leftEvents[i].offsetNanos)
 		leftCounts[idx] += leftEvents[i].weight
 		leftTotal += leftEvents[i].weight
 	}
 
 	rightTotal := 0
 	for i := range rightEvents {
-		idx := assignBucket(rightEvents[i].offsetNanos)
+		idx := grid.bucket(rightEvents[i].offsetNanos)
 		rightCounts[idx] += rightEvents[i].weight
 		rightTotal += rightEvents[i].weight
 	}
 
 	fmt.Fprintf(ioStreams.out, "Duration: %s  Buckets: %d (%s each)  Compare: cpu/wall  Total: cpu=%d wall=%d\n\n",
-		formatDuration(bucketSpan), numBuckets, formatBucketWidth(bucketWidth), leftTotal, rightTotal)
-	fmt.Fprintf(ioStreams.out, "%-17s %8s %8s %9s%s\n", "Time", "CPU", "WALL", "CPU/WALL", overlay.header())
+		formatDuration(grid.span), grid.numBuckets, formatBucketWidth(grid.width), leftTotal, rightTotal)
+	fmt.Fprintf(ioStreams.out, "%-17s %8s %8s %9s%s\n", "Time", "CPU", "WALL", "CPU/WALL", grid.overlay.header())
 
-	for i := range numBuckets {
-		timeLabel := timelineBucketRange(bucketOrigin, bucketSpan, bucketWidth, i, numBuckets).label()
+	for i := range grid.numBuckets {
+		timeLabel := grid.label(i)
 		cpuCount := leftCounts[i]
 		wallCount := rightCounts[i]
 		ratio := "n/a"
@@ -558,7 +577,7 @@ func cmdTimelineCompare(ioStreams appIO, parsed *parsedProfile, opts timelineCom
 		} else {
 			ratio = fmt.Sprintf("%.2f", float64(cpuCount)/float64(wallCount))
 		}
-		fmt.Fprintf(ioStreams.out, "%-17s %8d %8d %9s%s\n", timeLabel, cpuCount, wallCount, ratio, overlay.row(i))
+		fmt.Fprintf(ioStreams.out, "%-17s %8d %8d %9s%s\n", timeLabel, cpuCount, wallCount, ratio, grid.overlay.row(i))
 	}
 	return nil
 }

@@ -6,6 +6,7 @@ import (
 )
 
 func TestUserEventDecoder(t *testing.T) {
+	t.Parallel()
 	p, err := parseJFRData(userFixture, nil, parseOpts{collectUsers: true})
 	if err != nil {
 		t.Fatal(err)
@@ -32,6 +33,7 @@ func TestUserEventDecoder(t *testing.T) {
 }
 
 func TestUserEventSelection(t *testing.T) {
+	t.Parallel()
 	// Overlays only need timestamps and identities. Collect full payloads
 	// only when the query needs to inspect them.
 	for _, tc := range []struct {

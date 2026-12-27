@@ -60,6 +60,7 @@ func runScriptExpectFail(t *testing.T, code string, extras ...extraPredeclared) 
 // Script execution skeleton
 
 func TestScriptInlinePrint(t *testing.T) {
+	t.Parallel()
 	out := mustRunScript(t, `print("hello")`)
 	if strings.TrimSpace(out) != "hello" {
 		t.Fatalf("expected 'hello', got %q", out)
@@ -67,6 +68,7 @@ func TestScriptInlinePrint(t *testing.T) {
 }
 
 func TestScriptInlineFail(t *testing.T) {
+	t.Parallel()
 	stderr := runScriptExpectCode(t, `fail("boom")`, 1)
 	if !strings.Contains(stderr, "boom") {
 		t.Fatalf("expected stderr to contain 'boom', got %q", stderr)
@@ -74,6 +76,7 @@ func TestScriptInlineFail(t *testing.T) {
 }
 
 func TestScriptInlineWarn(t *testing.T) {
+	t.Parallel()
 	code, _, stderr := runScriptCapture(`warn("note")`, "", nil, testTimeout, nil)
 	if code != 0 {
 		t.Fatalf("expected exit 0, got %d", code)
@@ -84,6 +87,7 @@ func TestScriptInlineWarn(t *testing.T) {
 }
 
 func TestScriptArgs(t *testing.T) {
+	t.Parallel()
 	code, out, _ := runScriptCapture(`print(ARGS)`, "", []string{"a", "b", "c"}, testTimeout, nil)
 	if code != 0 {
 		t.Fatalf("expected exit 0, got %d", code)
@@ -94,6 +98,7 @@ func TestScriptArgs(t *testing.T) {
 }
 
 func TestScriptArgsEmpty(t *testing.T) {
+	t.Parallel()
 	out := mustRunScript(t, `print(len(ARGS))`)
 	if strings.TrimSpace(out) != "0" {
 		t.Fatalf("expected empty ARGS, got %q", out)
@@ -101,6 +106,7 @@ func TestScriptArgsEmpty(t *testing.T) {
 }
 
 func TestScriptSyntaxError(t *testing.T) {
+	t.Parallel()
 	stderr := runScriptExpectCode(t, `def(`, 2)
 	if !strings.Contains(stderr, "error") {
 		t.Fatalf("expected error in stderr, got %q", stderr)
@@ -108,6 +114,7 @@ func TestScriptSyntaxError(t *testing.T) {
 }
 
 func TestScriptFile(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	path := filepath.Join(dir, "test.star")
 	mustNoErr(t, os.WriteFile(path, []byte(`print("from file")`), 0644))
@@ -122,6 +129,7 @@ func TestScriptFile(t *testing.T) {
 }
 
 func TestScriptTimeout(t *testing.T) {
+	t.Parallel()
 	code, _, stderr := runScriptCapture(`
 x = 0
 while True:
@@ -136,6 +144,7 @@ while True:
 }
 
 func TestScriptTopLevelControl(t *testing.T) {
+	t.Parallel()
 	out := mustRunScript(t, `
 if True:
     print("ok")
@@ -146,6 +155,7 @@ if True:
 }
 
 func TestScriptSets(t *testing.T) {
+	t.Parallel()
 	out := mustRunScript(t, `s = set([1, 2, 3]); print(len(s))`)
 	if strings.TrimSpace(out) != "3" {
 		t.Fatalf("expected '3', got %q", out)
@@ -153,6 +163,7 @@ func TestScriptSets(t *testing.T) {
 }
 
 func TestScriptWhile(t *testing.T) {
+	t.Parallel()
 	out := mustRunScript(t, `
 x = 0
 while x < 5:
@@ -167,6 +178,7 @@ print(x)
 // open() + Profile + Stack + Frame
 
 func TestOpenJFR(t *testing.T) {
+	t.Parallel()
 	out := mustRunScript(t, fmt.Sprintf(`
 p = open(%q)
 print(p.samples)
@@ -186,6 +198,7 @@ print(p.event)
 }
 
 func TestOpenJFRWall(t *testing.T) {
+	t.Parallel()
 	out := mustRunScript(t, fmt.Sprintf(`
 p = open(%q, event="wall")
 print(p.event)
@@ -204,6 +217,7 @@ print(p.samples)
 }
 
 func TestOpenJFRMultiEvents(t *testing.T) {
+	t.Parallel()
 	out := mustRunScript(t, fmt.Sprintf(`
 p = open(%q)
 print(len(p.events))
@@ -217,6 +231,7 @@ for e in p.events:
 }
 
 func TestOpenCollapsed(t *testing.T) {
+	t.Parallel()
 	out := mustRunScript(t, fmt.Sprintf(`
 p = open(%q)
 print(p.samples)
@@ -235,6 +250,7 @@ print(p.duration)
 }
 
 func TestOpenStartEnd(t *testing.T) {
+	t.Parallel()
 	// Open the full profile first.
 	var fullSamples string
 	out := mustRunScript(t, fmt.Sprintf(`p = open(%q); print(p.samples)`, scriptFixture("cpu.jfr")))
@@ -249,6 +265,7 @@ func TestOpenStartEnd(t *testing.T) {
 }
 
 func TestOpenStartEndTimelineScope(t *testing.T) {
+	t.Parallel()
 	out := mustRunScript(t, fmt.Sprintf(`
 p = open(%q, start="1s", end="5s")
 print(p.start)
@@ -280,6 +297,7 @@ print(buckets[len(buckets)-1].label)
 }
 
 func TestOpenStartOnlyTimelineScope(t *testing.T) {
+	t.Parallel()
 	out := mustRunScript(t, fmt.Sprintf(`
 p = open(%q, start="2s")
 print(p.start)
@@ -307,6 +325,7 @@ print(buckets[len(buckets)-1].label)
 }
 
 func TestOpenEndOnlyTimelineScope(t *testing.T) {
+	t.Parallel()
 	out := mustRunScript(t, fmt.Sprintf(`
 p = open(%q, end="3s")
 print(p.end)
@@ -334,6 +353,7 @@ print(buckets[len(buckets)-1].label)
 }
 
 func TestOpenStartAfterEnd(t *testing.T) {
+	t.Parallel()
 	stderr := runScriptExpectFail(t, fmt.Sprintf(`p = open(%q, start="5s", end="1s")`, scriptFixture("cpu.jfr")))
 	if !strings.Contains(stderr, "end must be >= start") {
 		t.Fatalf("expected 'end must be >= start' in stderr, got %q", stderr)
@@ -341,6 +361,7 @@ func TestOpenStartAfterEnd(t *testing.T) {
 }
 
 func TestOpenNotFound(t *testing.T) {
+	t.Parallel()
 	stderr := runScriptExpectFail(t, `p = open("nonexistent.jfr")`)
 	if !strings.Contains(stderr, "error") {
 		t.Fatalf("expected error in stderr, got %q", stderr)
@@ -348,6 +369,7 @@ func TestOpenNotFound(t *testing.T) {
 }
 
 func TestOpenBadEvent(t *testing.T) {
+	t.Parallel()
 	stderr := runScriptExpectFail(t, fmt.Sprintf(`p = open(%q, event="bogus")`, scriptFixture("cpu.jfr")))
 	if !strings.Contains(stderr, "bogus") || !strings.Contains(stderr, "error") {
 		t.Fatalf("expected error mentioning bogus, got %q", stderr)
@@ -355,6 +377,7 @@ func TestOpenBadEvent(t *testing.T) {
 }
 
 func TestProfileFields(t *testing.T) {
+	t.Parallel()
 	out := mustRunScript(t, fmt.Sprintf(`
 p = open(%q)
 print(type(p.stacks))
@@ -377,6 +400,7 @@ print(type(p.path))
 }
 
 func TestStackFields(t *testing.T) {
+	t.Parallel()
 	out := mustRunScript(t, fmt.Sprintf(`
 p = open(%q)
 s = p.stacks[0]
@@ -406,6 +430,7 @@ print(type(s.root))
 }
 
 func TestFrameFieldsJava(t *testing.T) {
+	t.Parallel()
 	sf := makeStackFile([]stack{
 		{frames: []string{"com/example/App.process"}, lines: []uint32{42}, count: 10},
 	})
@@ -434,6 +459,7 @@ print(f.line)
 }
 
 func TestFrameFieldsNative(t *testing.T) {
+	t.Parallel()
 	sf := makeStackFile([]stack{
 		{frames: []string{"libc.so.6.__sched_yield"}, lines: []uint32{0}, count: 5},
 	})
@@ -461,6 +487,7 @@ print("cls=" + f.cls)
 }
 
 func TestFrameFieldsKernel(t *testing.T) {
+	t.Parallel()
 	sf := makeStackFile([]stack{
 		{frames: []string{"__do_softirq"}, lines: []uint32{0}, count: 5},
 	})
@@ -492,6 +519,7 @@ print("method=" + f.method)
 }
 
 func TestFrameLine(t *testing.T) {
+	t.Parallel()
 	out := mustRunScript(t, fmt.Sprintf(`
 p = open(%q)
 found = False
@@ -511,6 +539,7 @@ for s in p.stacks:
 }
 
 func TestProfileStacksImmutable(t *testing.T) {
+	t.Parallel()
 	stderr := runScriptExpectFail(t, fmt.Sprintf(`
 p = open(%q)
 p.stacks.append("bad")
@@ -530,6 +559,7 @@ func testProfile() *starlarkProfile {
 }
 
 func TestStackHas(t *testing.T) {
+	t.Parallel()
 	p := testProfile()
 	out := mustRunScript(t, `
 s = p.stacks[0]
@@ -546,6 +576,7 @@ print(s.has("NonExistent"))
 }
 
 func TestStackHasShortName(t *testing.T) {
+	t.Parallel()
 	p := testProfile()
 	out := mustRunScript(t, `print(p.stacks[0].has("HashMap"))`, withPredeclared("p", p))
 	if strings.TrimSpace(out) != "True" {
@@ -554,6 +585,7 @@ func TestStackHasShortName(t *testing.T) {
 }
 
 func TestStackHasSeq(t *testing.T) {
+	t.Parallel()
 	p := testProfile()
 	out := mustRunScript(t, `
 s = p.stacks[0]
@@ -565,6 +597,7 @@ print(s.has_seq("Server.handle", "HashMap.put"))
 }
 
 func TestStackHasSeqNonAdjacent(t *testing.T) {
+	t.Parallel()
 	p := testProfile()
 	out := mustRunScript(t, `
 s = p.stacks[0]
@@ -576,6 +609,7 @@ print(s.has_seq("Thread.run", "HashMap.put"))
 }
 
 func TestStackHasSeqWrongOrder(t *testing.T) {
+	t.Parallel()
 	p := testProfile()
 	out := mustRunScript(t, `
 s = p.stacks[0]
@@ -587,6 +621,7 @@ print(s.has_seq("HashMap.put", "Server.handle"))
 }
 
 func TestStackHasSeqSingle(t *testing.T) {
+	t.Parallel()
 	p := testProfile()
 	out := mustRunScript(t, `print(p.stacks[0].has_seq("HashMap.put"))`, withPredeclared("p", p))
 	if strings.TrimSpace(out) != "True" {
@@ -595,6 +630,7 @@ func TestStackHasSeqSingle(t *testing.T) {
 }
 
 func TestStackAbove(t *testing.T) {
+	t.Parallel()
 	p := testProfile()
 	out := mustRunScript(t, `
 s = p.stacks[0]
@@ -616,6 +652,7 @@ for f in above:
 }
 
 func TestStackAboveNoMatch(t *testing.T) {
+	t.Parallel()
 	p := testProfile()
 	out := mustRunScript(t, `print(len(p.stacks[0].above("NonExistent")))`, withPredeclared("p", p))
 	if strings.TrimSpace(out) != "0" {
@@ -624,6 +661,7 @@ func TestStackAboveNoMatch(t *testing.T) {
 }
 
 func TestStackBelow(t *testing.T) {
+	t.Parallel()
 	p := testProfile()
 	out := mustRunScript(t, `
 s = p.stacks[0]
@@ -639,6 +677,7 @@ for f in below:
 }
 
 func TestStackBelowNoMatch(t *testing.T) {
+	t.Parallel()
 	p := testProfile()
 	out := mustRunScript(t, `print(len(p.stacks[0].below("NonExistent")))`, withPredeclared("p", p))
 	if strings.TrimSpace(out) != "0" {
@@ -647,6 +686,7 @@ func TestStackBelowNoMatch(t *testing.T) {
 }
 
 func TestStackAboveBelowEdge(t *testing.T) {
+	t.Parallel()
 	p := testProfile()
 	out := mustRunScript(t, `
 s = p.stacks[0]
@@ -665,6 +705,7 @@ print(len(s.below("Thread.run")))
 }
 
 func TestStackMethodsEmptyStack(t *testing.T) {
+	t.Parallel()
 	sf := makeStackFile([]stack{
 		{frames: []string{}, lines: []uint32{}, count: 1},
 	})
@@ -691,6 +732,7 @@ print(len(s.below("anything")))
 // Profile methods (hot, threads, filter, group_by)
 
 func TestProfileHot(t *testing.T) {
+	t.Parallel()
 	p := testProfile()
 	out := mustRunScript(t, `
 methods = p.hot()
@@ -704,6 +746,7 @@ print(type(methods[0]))
 }
 
 func TestProfileHotLimit(t *testing.T) {
+	t.Parallel()
 	p := testProfile()
 	out := mustRunScript(t, `print(len(p.hot(2)))`, withPredeclared("p", p))
 	if strings.TrimSpace(out) != "2" {
@@ -712,6 +755,7 @@ func TestProfileHotLimit(t *testing.T) {
 }
 
 func TestProfileHotFQN(t *testing.T) {
+	t.Parallel()
 	p := testProfile()
 	out := mustRunScript(t, `
 m = p.hot(fqn=True)[0]
@@ -725,6 +769,7 @@ print(m.name)
 }
 
 func TestProfileHotEmpty(t *testing.T) {
+	t.Parallel()
 	sf := makeStackFile(nil)
 	p := newStarlarkProfile(sf, nil, "cpu", "test")
 	out := mustRunScript(t, `print(len(p.hot()))`, withPredeclared("p", p))
@@ -734,6 +779,7 @@ func TestProfileHotEmpty(t *testing.T) {
 }
 
 func TestMethodFields(t *testing.T) {
+	t.Parallel()
 	p := testProfile()
 	out := mustRunScript(t, `
 m = p.hot()[0]
@@ -764,6 +810,7 @@ print(m.name + "|" + m.fqn)
 }
 
 func TestProfileHotSortTotal(t *testing.T) {
+	t.Parallel()
 	p := testProfile()
 	out := mustRunScript(t, `
 m = p.hot(sort="total")[0]
@@ -782,6 +829,7 @@ print(m.total)
 }
 
 func TestProfileHotSortSelfExplicit(t *testing.T) {
+	t.Parallel()
 	p := testProfile()
 	out := mustRunScript(t, `
 m = p.hot(sort="self")[0]
@@ -798,6 +846,7 @@ print(m.self)
 }
 
 func TestProfileHotSortInvalid(t *testing.T) {
+	t.Parallel()
 	p := testProfile()
 	stderr := runScriptExpectFail(t, `p.hot(sort="bogus")`, withPredeclared("p", p))
 	if !strings.Contains(stderr, `sort must be "self" or "total"`) {
@@ -806,6 +855,7 @@ func TestProfileHotSortInvalid(t *testing.T) {
 }
 
 func TestProfileHotSortTotalWithN(t *testing.T) {
+	t.Parallel()
 	p := testProfile()
 	out := mustRunScript(t, `
 methods = p.hot(2, sort="total")
@@ -820,6 +870,7 @@ for m in methods:
 }
 
 func TestProfileThreads(t *testing.T) {
+	t.Parallel()
 	p := testProfile()
 	out := mustRunScript(t, `
 threads = p.threads()
@@ -832,6 +883,7 @@ for th in threads:
 }
 
 func TestProfileThreadsLimit(t *testing.T) {
+	t.Parallel()
 	p := testProfile()
 	out := mustRunScript(t, `print(len(p.threads(1)))`, withPredeclared("p", p))
 	if strings.TrimSpace(out) != "1" {
@@ -840,6 +892,7 @@ func TestProfileThreadsLimit(t *testing.T) {
 }
 
 func TestThreadFields(t *testing.T) {
+	t.Parallel()
 	p := testProfile()
 	out := mustRunScript(t, `
 th = p.threads()[0]
@@ -860,6 +913,7 @@ print(type(th.pct))
 }
 
 func TestProfileFilter(t *testing.T) {
+	t.Parallel()
 	p := testProfile()
 	out := mustRunScript(t, `
 filtered = p.filter(lambda s: s.has("HashMap"))
@@ -876,6 +930,7 @@ print(p.samples)
 }
 
 func TestProfileFilterChain(t *testing.T) {
+	t.Parallel()
 	p := testProfile()
 	out := mustRunScript(t, `
 result = p.filter(lambda s: "worker" in s.thread).filter(lambda s: s.has("Server"))
@@ -888,6 +943,7 @@ print(result.samples)
 }
 
 func TestProfileFilterAll(t *testing.T) {
+	t.Parallel()
 	p := testProfile()
 	out := mustRunScript(t, `
 result = p.filter(lambda s: s.has("NonExistent"))
@@ -899,6 +955,7 @@ print(result.samples)
 }
 
 func TestProfileFilterPreserves(t *testing.T) {
+	t.Parallel()
 	p := testProfile()
 	out := mustRunScript(t, `
 _ = p.filter(lambda s: s.has("HashMap"))
@@ -910,6 +967,7 @@ print(p.samples)
 }
 
 func TestProfileGroupBy(t *testing.T) {
+	t.Parallel()
 	p := testProfile()
 	out := mustRunScript(t, `
 groups = p.group_by(lambda s: s.thread if s.thread else None)
@@ -925,6 +983,7 @@ for name in sorted(groups.keys()):
 }
 
 func TestProfileGroupByNone(t *testing.T) {
+	t.Parallel()
 	p := testProfile()
 	out := mustRunScript(t, `
 groups = p.group_by(lambda s: s.thread if s.thread else None)
@@ -939,6 +998,7 @@ print(len(groups))
 // emit(), match(), emit_all()
 
 func TestEmit(t *testing.T) {
+	t.Parallel()
 	p := testProfile()
 	out := mustRunScript(t, `emit(p.stacks[0])`, withPredeclared("p", p))
 	line := strings.TrimSpace(out)
@@ -954,6 +1014,7 @@ func TestEmit(t *testing.T) {
 }
 
 func TestEmitThread(t *testing.T) {
+	t.Parallel()
 	sf := makeStackFile([]stack{
 		{frames: []string{"A", "B"}, lines: []uint32{0, 0}, count: 3, thread: "my-thread"},
 	})
@@ -965,6 +1026,7 @@ func TestEmitThread(t *testing.T) {
 }
 
 func TestEmitNoThread(t *testing.T) {
+	t.Parallel()
 	sf := makeStackFile([]stack{
 		{frames: []string{"A", "B"}, lines: []uint32{0, 0}, count: 7, thread: ""},
 	})
@@ -976,6 +1038,7 @@ func TestEmitNoThread(t *testing.T) {
 }
 
 func TestEmitAll(t *testing.T) {
+	t.Parallel()
 	p := testProfile()
 	out := mustRunScript(t, `emit_all(p)`, withPredeclared("p", p))
 	lines := strings.Split(strings.TrimSpace(out), "\n")
@@ -985,6 +1048,7 @@ func TestEmitAll(t *testing.T) {
 }
 
 func TestMatch(t *testing.T) {
+	t.Parallel()
 	out := mustRunScript(t, `print(match("com.example.Service", "example\\..*"))`)
 	if strings.TrimSpace(out) != "True" {
 		t.Fatalf("expected True, got %q", out)
@@ -992,6 +1056,7 @@ func TestMatch(t *testing.T) {
 }
 
 func TestMatchNoMatch(t *testing.T) {
+	t.Parallel()
 	out := mustRunScript(t, `print(match("com.example.Service", "^foo"))`)
 	if strings.TrimSpace(out) != "False" {
 		t.Fatalf("expected False, got %q", out)
@@ -999,6 +1064,7 @@ func TestMatchNoMatch(t *testing.T) {
 }
 
 func TestMatchInvalidRegex(t *testing.T) {
+	t.Parallel()
 	stderr := runScriptExpectFail(t, `match("test", "[invalid")`)
 	if !strings.Contains(stderr, "error") {
 		t.Fatalf("expected error in stderr, got %q", stderr)
@@ -1006,6 +1072,7 @@ func TestMatchInvalidRegex(t *testing.T) {
 }
 
 func TestPipeline(t *testing.T) {
+	t.Parallel()
 	p := testProfile()
 	out := mustRunScript(t, `
 for s in p.stacks:
@@ -1025,6 +1092,7 @@ for s in p.stacks:
 // diff()
 
 func TestDiff(t *testing.T) {
+	t.Parallel()
 	before := makeStackFile([]stack{
 		{frames: []string{"A", "B"}, lines: []uint32{0, 0}, count: 80, thread: "t1"},
 		{frames: []string{"A", "C"}, lines: []uint32{0, 0}, count: 20, thread: "t1"},
@@ -1046,6 +1114,7 @@ print(len(d.all))
 }
 
 func TestDiffRegressions(t *testing.T) {
+	t.Parallel()
 	before := makeStackFile([]stack{
 		{frames: []string{"A"}, lines: []uint32{0}, count: 90},
 		{frames: []string{"B"}, lines: []uint32{0}, count: 10},
@@ -1067,6 +1136,7 @@ for e in d.regressions:
 }
 
 func TestDiffImprovements(t *testing.T) {
+	t.Parallel()
 	before := makeStackFile([]stack{
 		{frames: []string{"A"}, lines: []uint32{0}, count: 90},
 		{frames: []string{"B"}, lines: []uint32{0}, count: 10},
@@ -1088,6 +1158,7 @@ for e in d.improvements:
 }
 
 func TestDiffAdded(t *testing.T) {
+	t.Parallel()
 	before := makeStackFile([]stack{
 		{frames: []string{"A"}, lines: []uint32{0}, count: 100},
 	})
@@ -1108,6 +1179,7 @@ for e in d.added:
 }
 
 func TestDiffRemoved(t *testing.T) {
+	t.Parallel()
 	before := makeStackFile([]stack{
 		{frames: []string{"A"}, lines: []uint32{0}, count: 90},
 		{frames: []string{"OldMethod"}, lines: []uint32{0}, count: 10},
@@ -1128,6 +1200,7 @@ for e in d.removed:
 }
 
 func TestDiffAll(t *testing.T) {
+	t.Parallel()
 	before := makeStackFile([]stack{
 		{frames: []string{"A"}, lines: []uint32{0}, count: 90},
 		{frames: []string{"B"}, lines: []uint32{0}, count: 10},
@@ -1150,6 +1223,7 @@ for e in d.all:
 }
 
 func TestDiffMinDelta(t *testing.T) {
+	t.Parallel()
 	before := makeStackFile([]stack{
 		{frames: []string{"A"}, lines: []uint32{0}, count: 50},
 		{frames: []string{"B"}, lines: []uint32{0}, count: 50},
@@ -1170,6 +1244,7 @@ print(len(d.all))
 }
 
 func TestDiffEntryFields(t *testing.T) {
+	t.Parallel()
 	before := makeStackFile([]stack{
 		{frames: []string{"A"}, lines: []uint32{0}, count: 90},
 		{frames: []string{"B"}, lines: []uint32{0}, count: 10},
@@ -1202,6 +1277,7 @@ print(type(e.delta))
 }
 
 func TestDiffSameProfile(t *testing.T) {
+	t.Parallel()
 	sf := makeStackFile([]stack{
 		{frames: []string{"A"}, lines: []uint32{0}, count: 50},
 		{frames: []string{"B"}, lines: []uint32{0}, count: 50},
@@ -1217,6 +1293,7 @@ print(len(d.all))
 }
 
 func TestDiffTop(t *testing.T) {
+	t.Parallel()
 	before := makeStackFile([]stack{
 		{frames: []string{"A", "B"}, lines: []uint32{0, 0}, count: 40, thread: "t1"},
 		{frames: []string{"A", "C"}, lines: []uint32{0, 0}, count: 30, thread: "t1"},
@@ -1252,6 +1329,7 @@ print(len(d.all))
 }
 
 func TestDiffTopZero(t *testing.T) {
+	t.Parallel()
 	before := makeStackFile([]stack{
 		{frames: []string{"A", "B"}, lines: []uint32{0, 0}, count: 40, thread: "t1"},
 		{frames: []string{"A", "C"}, lines: []uint32{0, 0}, count: 30, thread: "t1"},
@@ -1276,6 +1354,7 @@ print(len(d.all))
 }
 
 func TestDiffFQN(t *testing.T) {
+	t.Parallel()
 	// Two methods with the same short name but different packages.
 	before := makeStackFile([]stack{
 		{frames: []string{"com/example/app/Service.process"}, lines: []uint32{0}, count: 50, thread: "t1"},
@@ -1312,6 +1391,7 @@ for e in d.all:
 }
 
 func TestDiffFQNEntryNames(t *testing.T) {
+	t.Parallel()
 	before := makeStackFile([]stack{
 		{frames: []string{"com/example/app/Service.process"}, lines: []uint32{0}, count: 50, thread: "t1"},
 	})
@@ -1343,6 +1423,7 @@ for e in d.all:
 }
 
 func TestDiffTimelineWindowing(t *testing.T) {
+	t.Parallel()
 	out := mustRunScript(t, fmt.Sprintf(`
 p = open(%q)
 buckets = p.timeline(resolution="5s")
@@ -1371,6 +1452,7 @@ print("ok")
 }
 
 func TestDiffSplitWindowing(t *testing.T) {
+	t.Parallel()
 	out := mustRunScript(t, fmt.Sprintf(`
 p = open(%q)
 dur = p.duration
@@ -1400,6 +1482,7 @@ print("ok")
 // timeline(), split(), Bucket
 
 func TestTimeline(t *testing.T) {
+	t.Parallel()
 	out := mustRunScript(t, fmt.Sprintf(`
 p = open(%q)
 buckets = p.timeline()
@@ -1425,6 +1508,7 @@ if len(buckets) > 0:
 }
 
 func TestTimelineResolution(t *testing.T) {
+	t.Parallel()
 	out := mustRunScript(t, fmt.Sprintf(`
 p = open(%q)
 buckets = p.timeline(resolution="1s")
@@ -1437,6 +1521,7 @@ print(len(buckets))
 }
 
 func TestTimelineBuckets(t *testing.T) {
+	t.Parallel()
 	out := mustRunScript(t, fmt.Sprintf(`
 p = open(%q)
 buckets = p.timeline(buckets=5)
@@ -1448,6 +1533,7 @@ print(len(buckets))
 }
 
 func TestTimelineCollapsed(t *testing.T) {
+	t.Parallel()
 	stderr := runScriptExpectFail(t, fmt.Sprintf(`
 p = open(%q)
 p.timeline()
@@ -1458,6 +1544,7 @@ p.timeline()
 }
 
 func TestBucketHot(t *testing.T) {
+	t.Parallel()
 	out := mustRunScript(t, fmt.Sprintf(`
 p = open(%q)
 buckets = p.timeline(buckets=5)
@@ -1474,6 +1561,7 @@ for b in buckets:
 }
 
 func TestBucketHotSortTotal(t *testing.T) {
+	t.Parallel()
 	out := mustRunScript(t, fmt.Sprintf(`
 p = open(%q)
 buckets = p.timeline(buckets=5)
@@ -1490,6 +1578,7 @@ for b in buckets:
 }
 
 func TestBucketStacks(t *testing.T) {
+	t.Parallel()
 	out := mustRunScript(t, fmt.Sprintf(`
 p = open(%q)
 buckets = p.timeline(buckets=5)
@@ -1505,6 +1594,7 @@ for b in buckets:
 }
 
 func TestBucketFields(t *testing.T) {
+	t.Parallel()
 	out := mustRunScript(t, fmt.Sprintf(`
 p = open(%q)
 buckets = p.timeline(buckets=5)
@@ -1527,6 +1617,7 @@ print(type(b.stacks))
 }
 
 func TestSplit(t *testing.T) {
+	t.Parallel()
 	out := mustRunScript(t, fmt.Sprintf(`
 p = open(%q)
 parts = p.split([5.0])
@@ -1550,6 +1641,7 @@ print(total == p.samples)
 }
 
 func TestSplitMultiple(t *testing.T) {
+	t.Parallel()
 	out := mustRunScript(t, fmt.Sprintf(`
 p = open(%q)
 parts = p.split([2.0, 4.0])
@@ -1561,6 +1653,7 @@ print(len(parts))
 }
 
 func TestSplitCollapsed(t *testing.T) {
+	t.Parallel()
 	stderr := runScriptExpectFail(t, fmt.Sprintf(`
 p = open(%q)
 parts = p.split([5.0])
@@ -1571,6 +1664,7 @@ parts = p.split([5.0])
 }
 
 func TestSplitUnsorted(t *testing.T) {
+	t.Parallel()
 	stderr := runScriptExpectFail(t, fmt.Sprintf(`p = open(%q); p.split([4.0, 2.0])`, scriptFixture("cpu.jfr")))
 	if !strings.Contains(stderr, "strictly increasing") {
 		t.Fatalf("expected 'strictly increasing' error, got %q", stderr)
@@ -1578,6 +1672,7 @@ func TestSplitUnsorted(t *testing.T) {
 }
 
 func TestSplitNegative(t *testing.T) {
+	t.Parallel()
 	stderr := runScriptExpectFail(t, fmt.Sprintf(`p = open(%q); p.split([-1.0])`, scriptFixture("cpu.jfr")))
 	if !strings.Contains(stderr, "non-negative") {
 		t.Fatalf("expected 'non-negative' error, got %q", stderr)
@@ -1585,6 +1680,7 @@ func TestSplitNegative(t *testing.T) {
 }
 
 func TestSplitDuplicate(t *testing.T) {
+	t.Parallel()
 	stderr := runScriptExpectFail(t, fmt.Sprintf(`p = open(%q); p.split([5.0, 5.0])`, scriptFixture("cpu.jfr")))
 	if !strings.Contains(stderr, "strictly increasing") {
 		t.Fatalf("expected 'strictly increasing' error, got %q", stderr)
@@ -1592,6 +1688,7 @@ func TestSplitDuplicate(t *testing.T) {
 }
 
 func TestTimelineCached(t *testing.T) {
+	t.Parallel()
 	out := mustRunScript(t, fmt.Sprintf(`
 p = open(%q)
 b1 = p.timeline(buckets=5)
@@ -1606,6 +1703,7 @@ print(len(b2))
 }
 
 func TestTimelineFilteredProfile(t *testing.T) {
+	t.Parallel()
 	// Build a profile with 2 timed stacks on different threads.
 	sf := makeStackFile([]stack{
 		{frames: []string{"A", "B"}, lines: []uint32{0, 0}, count: 5, thread: "worker"},
@@ -1648,6 +1746,7 @@ print(total == p.samples)
 }
 
 func TestSplitFilteredProfile(t *testing.T) {
+	t.Parallel()
 	// Same setup: 2 stacks, filter to 1, then split.
 	sf := makeStackFile([]stack{
 		{frames: []string{"A", "B"}, lines: []uint32{0, 0}, count: 5, thread: "worker"},
@@ -1690,6 +1789,7 @@ print(total == p.samples)
 }
 
 func TestSplitThenTimeline(t *testing.T) {
+	t.Parallel()
 	// Same (stackKey, thread) appears in both early [0,5s) and late [5s,10s) windows.
 	// After split, parts[1].timeline() must only show samples in the late window.
 	sf := makeStackFile([]stack{
@@ -1743,6 +1843,7 @@ for b in buckets:
 }
 
 func TestSplitFilterTimeline(t *testing.T) {
+	t.Parallel()
 	// Composition: split → filter → timeline must preserve temporal scope.
 	sf := makeStackFile([]stack{
 		{frames: []string{"A", "B"}, lines: []uint32{0, 0}, count: 4, thread: "t1"},
@@ -1797,6 +1898,7 @@ print(total == filtered.samples)
 // CLI integration tests
 
 func TestCLIScript(t *testing.T) {
+	t.Parallel()
 	code, stdout, _ := runCLIForTest(t, []string{"script", "-c", `print("cli-hello")`}, nil)
 	if code != 0 {
 		t.Fatalf("expected exit 0, got %d", code)
@@ -1807,6 +1909,7 @@ func TestCLIScript(t *testing.T) {
 }
 
 func TestCLIScriptFile(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	path := filepath.Join(dir, "test.star")
 	mustNoErr(t, os.WriteFile(path, []byte(`print("file-hello")`), 0644))
@@ -1821,6 +1924,7 @@ func TestCLIScriptFile(t *testing.T) {
 }
 
 func TestCLIScriptMissing(t *testing.T) {
+	t.Parallel()
 	code, _, stderr := runCLIForTest(t, []string{"script"}, nil)
 	if code == 0 {
 		t.Fatalf("expected non-zero exit code for missing script")
@@ -1831,6 +1935,7 @@ func TestCLIScriptMissing(t *testing.T) {
 }
 
 func TestCLIScriptArgs(t *testing.T) {
+	t.Parallel()
 	code, stdout, _ := runCLIForTest(t, []string{"script", "-c", `print(ARGS[0])`, "--", "hello"}, nil)
 	if code != 0 {
 		t.Fatalf("expected exit 0, got %d", code)
@@ -1841,6 +1946,7 @@ func TestCLIScriptArgs(t *testing.T) {
 }
 
 func TestCLIScriptHelp(t *testing.T) {
+	t.Parallel()
 	code, stdout, _ := runCLIForTest(t, []string{"script", "--help"}, nil)
 	if code != 0 {
 		t.Fatalf("expected exit 0, got %d", code)
@@ -1854,6 +1960,7 @@ func TestCLIScriptHelp(t *testing.T) {
 }
 
 func TestCLIScriptHelpShort(t *testing.T) {
+	t.Parallel()
 	code, stdout, _ := runCLIForTest(t, []string{"script", "-h"}, nil)
 	if code != 0 {
 		t.Fatalf("expected exit 0, got %d", code)
@@ -1864,6 +1971,7 @@ func TestCLIScriptHelpShort(t *testing.T) {
 }
 
 func TestCLIScriptHelpWithOtherFlags(t *testing.T) {
+	t.Parallel()
 	// --help should take precedence even if other flags are present
 	code, stdout, _ := runCLIForTest(t, []string{"script", "-c", "print('xyzzy-marker')", "--help"}, nil)
 	if code != 0 {
@@ -1878,6 +1986,7 @@ func TestCLIScriptHelpWithOtherFlags(t *testing.T) {
 }
 
 func TestCLIScriptOpenAndHot(t *testing.T) {
+	t.Parallel()
 	code, stdout, _ := runCLIForTest(t, []string{
 		"script", "-c", fmt.Sprintf(`
 p = open(%q)
@@ -1896,6 +2005,7 @@ for m in p.hot(3):
 // Bucket.profile
 
 func TestBucketProfile(t *testing.T) {
+	t.Parallel()
 	sf := makeStackFile([]stack{
 		{frames: []string{"A", "B"}, lines: []uint32{0, 0}, count: 5, thread: "t1"},
 		{frames: []string{"C", "D"}, lines: []uint32{0, 0}, count: 3, thread: "t1"},
@@ -1938,6 +2048,7 @@ for b in buckets:
 }
 
 func TestBucketProfileFilter(t *testing.T) {
+	t.Parallel()
 	sf := makeStackFile([]stack{
 		{frames: []string{"A", "B"}, lines: []uint32{0, 0}, count: 5, thread: "t1"},
 		{frames: []string{"C", "D"}, lines: []uint32{0, 0}, count: 3, thread: "t1"},
@@ -1968,6 +2079,7 @@ print(filtered.samples)
 }
 
 func TestBucketProfileTimeline(t *testing.T) {
+	t.Parallel()
 	sf := makeStackFile([]stack{
 		{frames: []string{"A", "B"}, lines: []uint32{0, 0}, count: 4, thread: "t1"},
 	})
@@ -2008,6 +2120,7 @@ for b in buckets:
 // Profile.tree / Profile.trace / Profile.callers
 
 func TestProfileTree(t *testing.T) {
+	t.Parallel()
 	p := testProfile()
 	out := mustRunScript(t, `
 result = p.tree("Server.handle")
@@ -2022,6 +2135,7 @@ print(result)
 }
 
 func TestProfileTreeNoMethod(t *testing.T) {
+	t.Parallel()
 	p := testProfile()
 	out := mustRunScript(t, `
 result = p.tree()
@@ -2034,6 +2148,7 @@ print(result)
 }
 
 func TestProfileTreeDepth(t *testing.T) {
+	t.Parallel()
 	p := testProfile()
 	out := mustRunScript(t, `
 result = p.tree("Server.handle", depth=1)
@@ -2050,6 +2165,7 @@ print(result)
 }
 
 func TestProfileTreeNoMatch(t *testing.T) {
+	t.Parallel()
 	p := testProfile()
 	out := mustRunScript(t, `
 result = p.tree("NonExistent")
@@ -2061,6 +2177,7 @@ print(result)
 }
 
 func TestProfileTreeEmpty(t *testing.T) {
+	t.Parallel()
 	sf := makeStackFile(nil)
 	p := newStarlarkProfile(sf, nil, "cpu", "test")
 	out := mustRunScript(t, `
@@ -2073,6 +2190,7 @@ print(repr(result))
 }
 
 func TestProfileTrace(t *testing.T) {
+	t.Parallel()
 	p := testProfile()
 	out := mustRunScript(t, `
 result = p.trace("Server.handle")
@@ -2087,6 +2205,7 @@ print(result)
 }
 
 func TestProfileTraceRequired(t *testing.T) {
+	t.Parallel()
 	p := testProfile()
 	stderr := runScriptExpectFail(t, `p.trace()`, withPredeclared("p", p))
 	if !strings.Contains(stderr, "method") {
@@ -2095,6 +2214,7 @@ func TestProfileTraceRequired(t *testing.T) {
 }
 
 func TestProfileTraceEmptyMethod(t *testing.T) {
+	t.Parallel()
 	p := testProfile()
 	stderr := runScriptExpectFail(t, `p.trace("")`, withPredeclared("p", p))
 	if !strings.Contains(stderr, "non-empty") {
@@ -2103,6 +2223,7 @@ func TestProfileTraceEmptyMethod(t *testing.T) {
 }
 
 func TestProfileTraceFQN(t *testing.T) {
+	t.Parallel()
 	p := testProfile()
 	out := mustRunScript(t, `
 result = p.trace("Server.handle", fqn=True)
@@ -2115,6 +2236,7 @@ print(result)
 }
 
 func TestProfileTraceNoMatch(t *testing.T) {
+	t.Parallel()
 	p := testProfile()
 	out := mustRunScript(t, `
 result = p.trace("NonExistent")
@@ -2126,6 +2248,7 @@ print(result)
 }
 
 func TestProfileCallers(t *testing.T) {
+	t.Parallel()
 	p := testProfile()
 	out := mustRunScript(t, `
 result = p.callers("HashMap.put")
@@ -2141,6 +2264,7 @@ print(result)
 }
 
 func TestProfileCallersRequired(t *testing.T) {
+	t.Parallel()
 	p := testProfile()
 	stderr := runScriptExpectFail(t, `p.callers()`, withPredeclared("p", p))
 	if !strings.Contains(stderr, "method") {
@@ -2149,6 +2273,7 @@ func TestProfileCallersRequired(t *testing.T) {
 }
 
 func TestProfileCallersEmptyMethod(t *testing.T) {
+	t.Parallel()
 	p := testProfile()
 	stderr := runScriptExpectFail(t, `p.callers("")`, withPredeclared("p", p))
 	if !strings.Contains(stderr, "non-empty") {
@@ -2157,6 +2282,7 @@ func TestProfileCallersEmptyMethod(t *testing.T) {
 }
 
 func TestProfileCallersNoMatch(t *testing.T) {
+	t.Parallel()
 	p := testProfile()
 	out := mustRunScript(t, `
 result = p.callers("NonExistent")
@@ -2168,6 +2294,7 @@ print(result)
 }
 
 func TestProfileTreeReturnType(t *testing.T) {
+	t.Parallel()
 	p := testProfile()
 	out := mustRunScript(t, `print(type(p.tree("Server")))`, withPredeclared("p", p))
 	if strings.TrimSpace(out) != "string" {
@@ -2176,6 +2303,7 @@ func TestProfileTreeReturnType(t *testing.T) {
 }
 
 func TestBucketProfileTree(t *testing.T) {
+	t.Parallel()
 	sf := makeStackFile([]stack{
 		{frames: []string{"A", "B", "C"}, lines: []uint32{0, 0, 0}, count: 5, thread: "t1"},
 		{frames: []string{"A", "B", "D"}, lines: []uint32{0, 0, 0}, count: 3, thread: "t1"},
@@ -2211,6 +2339,7 @@ print(result)
 // tree/trace/callers on real JFR fixtures
 
 func TestProfileTreeJFR(t *testing.T) {
+	t.Parallel()
 	out := mustRunScript(t, fmt.Sprintf(`
 p = open(%q)
 print(p.tree("Workload.lockStep", depth=2))
@@ -2224,6 +2353,7 @@ print(p.tree("Workload.lockStep", depth=2))
 }
 
 func TestProfileTraceJFR(t *testing.T) {
+	t.Parallel()
 	out := mustRunScript(t, fmt.Sprintf(`
 p = open(%q)
 print(p.trace("Workload.lockStep"))
@@ -2237,6 +2367,7 @@ print(p.trace("Workload.lockStep"))
 }
 
 func TestProfileCallersJFR(t *testing.T) {
+	t.Parallel()
 	out := mustRunScript(t, fmt.Sprintf(`
 p = open(%q)
 print(p.callers("Workload.computeStep"))
@@ -2250,6 +2381,7 @@ print(p.callers("Workload.computeStep"))
 }
 
 func TestProfileTreeJFRTimeline(t *testing.T) {
+	t.Parallel()
 	out := mustRunScript(t, fmt.Sprintf(`
 p = open(%q)
 buckets = p.timeline(buckets=2)
@@ -2268,6 +2400,7 @@ for b in buckets:
 // Timeline numeric resolution (Item 3)
 
 func TestTimelineNumericResolutionInt(t *testing.T) {
+	t.Parallel()
 	// resolution=30 (integer keyword) should work like resolution="30s".
 	outKw := mustRunScript(t, fmt.Sprintf(`
 p = open(%q)
@@ -2285,6 +2418,7 @@ print(len(buckets))
 }
 
 func TestTimelineNumericResolutionFloat(t *testing.T) {
+	t.Parallel()
 	out := mustRunScript(t, fmt.Sprintf(`
 p = open(%q)
 buckets = p.timeline(resolution=0.5)
@@ -2297,6 +2431,7 @@ print(len(buckets))
 }
 
 func TestTimelineNumericPositionalError(t *testing.T) {
+	t.Parallel()
 	stderr := runScriptExpectFail(t, fmt.Sprintf(`
 p = open(%q)
 buckets = p.timeline(30)
@@ -2308,6 +2443,7 @@ print(len(buckets))
 }
 
 func TestTimelineResolutionBadType(t *testing.T) {
+	t.Parallel()
 	stderr := runScriptExpectFail(t, fmt.Sprintf(`
 p = open(%q)
 buckets = p.timeline(resolution=True)
@@ -2321,6 +2457,7 @@ print(len(buckets))
 // Profile.no_idle()
 
 func TestProfileNoIdle(t *testing.T) {
+	t.Parallel()
 	sf := makeStackFile([]stack{
 		{frames: []string{"java/lang/Thread.run", "com/example/App.work"}, lines: []uint32{0, 0}, count: 10, thread: "worker-1"},
 		{frames: []string{"java/lang/Thread.run", "java/lang/Object.wait"}, lines: []uint32{0, 0}, count: 7, thread: "worker-2"},
@@ -2337,6 +2474,7 @@ print(filtered.samples)
 }
 
 func TestProfileNoIdleEmpty(t *testing.T) {
+	t.Parallel()
 	sf := makeStackFile([]stack{
 		{frames: []string{"java/lang/Thread.run", "java/lang/Object.wait"}, lines: []uint32{0, 0}, count: 5, thread: "t1"},
 		{frames: []string{"java/lang/Thread.run", "java/util/concurrent/locks/LockSupport.park"}, lines: []uint32{0, 0}, count: 3, thread: "t2"},
@@ -2353,6 +2491,7 @@ print(filtered.samples)
 }
 
 func TestProfileNoIdlePreservesOriginal(t *testing.T) {
+	t.Parallel()
 	sf := makeStackFile([]stack{
 		{frames: []string{"java/lang/Thread.run", "com/example/App.work"}, lines: []uint32{0, 0}, count: 10, thread: "worker-1"},
 		{frames: []string{"java/lang/Thread.run", "java/lang/Object.wait"}, lines: []uint32{0, 0}, count: 7, thread: "worker-2"},
@@ -2369,6 +2508,7 @@ print(p.samples)
 }
 
 func TestProfileNoIdleTimeline(t *testing.T) {
+	t.Parallel()
 	out := mustRunScript(t, fmt.Sprintf(`
 p = open(%q)
 ni = p.no_idle()
@@ -2391,6 +2531,7 @@ print(ni.samples)
 }
 
 func TestProfileNoIdleScopedEvents(t *testing.T) {
+	t.Parallel()
 	// Build a timed profile with both idle and non-idle events, then split()
 	// to produce a child with a scoped event source override. no_idle() on that child
 	// must filter both the stackFile and scoped event source so that a subsequent
@@ -2441,6 +2582,7 @@ print(buckets[0].samples)
 // Bucket.label
 
 func TestBucketLabel(t *testing.T) {
+	t.Parallel()
 	// Synthetic profile with known nanos so we can predict exact label output.
 	sf := makeStackFile([]stack{
 		{frames: []string{"A", "B"}, lines: []uint32{0, 0}, count: 5, thread: "t1"},
@@ -2479,6 +2621,7 @@ for b in buckets:
 }
 
 func TestBucketLabelType(t *testing.T) {
+	t.Parallel()
 	out := mustRunScript(t, fmt.Sprintf(`
 p = open(%q)
 buckets = p.timeline(buckets=5)
@@ -2492,6 +2635,7 @@ print(type(buckets[0].label))
 // Stack.thread_has()
 
 func TestStackThreadHas(t *testing.T) {
+	t.Parallel()
 	p := testProfile()
 	out := mustRunScript(t, `
 s = p.stacks[0]
@@ -2515,6 +2659,7 @@ print(s.thread_has("main"))
 }
 
 func TestStackThreadHasEmpty(t *testing.T) {
+	t.Parallel()
 	// Stack with empty thread name.
 	sf := makeStackFile([]stack{
 		{frames: []string{"A"}, lines: []uint32{0}, count: 1, thread: ""},
@@ -2538,6 +2683,7 @@ print(s.thread_has(""))
 // round()
 
 func TestRound(t *testing.T) {
+	t.Parallel()
 	out := mustRunScript(t, `
 print(round(3.14159, decimals=0))
 print(round(3.14159, decimals=1))
@@ -2558,6 +2704,7 @@ print(round(2.5, decimals=0))
 }
 
 func TestRoundDefaults(t *testing.T) {
+	t.Parallel()
 	out := mustRunScript(t, `print(round(3.7))`)
 	if strings.TrimSpace(out) != "4.0" {
 		t.Fatalf("expected 4.0, got %q", out)
@@ -2565,6 +2712,7 @@ func TestRoundDefaults(t *testing.T) {
 }
 
 func TestRoundInt(t *testing.T) {
+	t.Parallel()
 	out := mustRunScript(t, `print(round(3, decimals=1))`)
 	if strings.TrimSpace(out) != "3.0" {
 		t.Fatalf("expected 3.0, got %q", out)
@@ -2572,6 +2720,7 @@ func TestRoundInt(t *testing.T) {
 }
 
 func TestRoundNegativeDecimals(t *testing.T) {
+	t.Parallel()
 	out := mustRunScript(t, `print(round(3.14, decimals=-5))`)
 	// Negative decimals clamped to 0.
 	if strings.TrimSpace(out) != "3.0" {
@@ -2580,6 +2729,7 @@ func TestRoundNegativeDecimals(t *testing.T) {
 }
 
 func TestRoundBadType(t *testing.T) {
+	t.Parallel()
 	stderr := runScriptExpectFail(t, `round("hello")`)
 	if !strings.Contains(stderr, "must be a number") {
 		t.Fatalf("expected 'must be a number' error, got %q", stderr)
@@ -2589,6 +2739,7 @@ func TestRoundBadType(t *testing.T) {
 // ljust() / rjust()
 
 func TestLjust(t *testing.T) {
+	t.Parallel()
 	out := mustRunScript(t, `print(ljust("hi", 8))`)
 	if strings.TrimRight(out, "\n") != "hi      " {
 		t.Fatalf("expected %q, got %q", "hi      ", strings.TrimRight(out, "\n"))
@@ -2596,6 +2747,7 @@ func TestLjust(t *testing.T) {
 }
 
 func TestRjust(t *testing.T) {
+	t.Parallel()
 	out := mustRunScript(t, `print(rjust(42, 6))`)
 	if strings.TrimRight(out, "\n") != "    42" {
 		t.Fatalf("expected %q, got %q", "    42", strings.TrimRight(out, "\n"))
@@ -2603,6 +2755,7 @@ func TestRjust(t *testing.T) {
 }
 
 func TestJustNoTruncation(t *testing.T) {
+	t.Parallel()
 	out := mustRunScript(t, `
 print(ljust("longvalue", 3))
 print(rjust("longvalue", 3))
@@ -2616,6 +2769,7 @@ print(rjust("longvalue", 3))
 }
 
 func TestJustZeroWidth(t *testing.T) {
+	t.Parallel()
 	out := mustRunScript(t, `
 print(rjust(99, 0))
 print(ljust(99, -1))
@@ -2629,6 +2783,7 @@ print(ljust(99, -1))
 }
 
 func TestJustTypes(t *testing.T) {
+	t.Parallel()
 	out := mustRunScript(t, `
 print(rjust(42, 6))
 print(rjust(3.14, 8))
@@ -2648,6 +2803,7 @@ print(rjust(True, 8))
 }
 
 func TestJustUnicode(t *testing.T) {
+	t.Parallel()
 	out := mustRunScript(t, `
 print(rjust("café", 8))
 print(ljust("é", 4))
@@ -2665,6 +2821,7 @@ print(ljust("é", 4))
 }
 
 func TestJustBytes(t *testing.T) {
+	t.Parallel()
 	out := mustRunScript(t, `print(rjust(b"hi", 6))`)
 	// Should be "    hi" (4 spaces + "hi"), not padding of b"hi" repr.
 	if strings.TrimRight(out, "\n") != "    hi" {
@@ -2673,6 +2830,7 @@ func TestJustBytes(t *testing.T) {
 }
 
 func TestJustBadArgs(t *testing.T) {
+	t.Parallel()
 	stderr := runScriptExpectFail(t, `ljust()`)
 	if !strings.Contains(stderr, "missing argument") {
 		t.Fatalf("expected missing argument error, got %q", stderr)
@@ -2687,6 +2845,7 @@ func TestJustBadArgs(t *testing.T) {
 // Profile.summary() and String()
 
 func TestProfileSummary(t *testing.T) {
+	t.Parallel()
 	p := testProfile()
 	out := mustRunScript(t, `print(p.summary())`, withPredeclared("p", p))
 	got := strings.TrimSpace(out)
@@ -2697,6 +2856,7 @@ func TestProfileSummary(t *testing.T) {
 }
 
 func TestProfileString(t *testing.T) {
+	t.Parallel()
 	p := testProfile()
 	out := mustRunScript(t, `print(str(p))`, withPredeclared("p", p))
 	got := strings.TrimSpace(out)
@@ -2709,6 +2869,7 @@ func TestProfileString(t *testing.T) {
 // Duration bugfix: bucket/split-derived profiles
 
 func TestBucketProfileDuration(t *testing.T) {
+	t.Parallel()
 	sf := makeStackFile([]stack{
 		{frames: []string{"A", "B"}, lines: []uint32{0, 0}, count: 4, thread: "t1"},
 	})
@@ -2753,6 +2914,7 @@ print(p.duration)
 }
 
 func TestSplitProfileDuration(t *testing.T) {
+	t.Parallel()
 	sf := makeStackFile([]stack{
 		{frames: []string{"A", "B"}, lines: []uint32{0, 0}, count: 6, thread: "t1"},
 	})
@@ -2794,6 +2956,7 @@ print(p.duration)
 }
 
 func TestFilterInheritsScopedDuration(t *testing.T) {
+	t.Parallel()
 	sf := makeStackFile([]stack{
 		{frames: []string{"A", "B"}, lines: []uint32{0, 0}, count: 3, thread: "t1"},
 		{frames: []string{"C", "D"}, lines: []uint32{0, 0}, count: 3, thread: "t1"},
@@ -2833,6 +2996,7 @@ print(parts[0].duration)
 }
 
 func TestGroupByInheritsScopedDuration(t *testing.T) {
+	t.Parallel()
 	sf := makeStackFile([]stack{
 		{frames: []string{"A", "B"}, lines: []uint32{0, 0}, count: 3, thread: "t1"},
 		{frames: []string{"C", "D"}, lines: []uint32{0, 0}, count: 3, thread: "t2"},
@@ -2866,6 +3030,7 @@ for name in sorted(groups.keys()):
 }
 
 func TestNoIdleInheritsScopedDuration(t *testing.T) {
+	t.Parallel()
 	sf := makeStackFile([]stack{
 		{frames: []string{"A", "B"}, lines: []uint32{0, 0}, count: 3, thread: "t1"},
 		{frames: []string{"A", "java/lang/Object.wait"}, lines: []uint32{0, 0}, count: 2, thread: "t1"},
@@ -2903,6 +3068,7 @@ print(parts[0].duration)
 }
 
 func TestMultiSplitDuration(t *testing.T) {
+	t.Parallel()
 	sf := makeStackFile([]stack{
 		{frames: []string{"A", "B"}, lines: []uint32{0, 0}, count: 6, thread: "t1"},
 	})
@@ -2940,6 +3106,7 @@ for part in parts:
 }
 
 func TestComposedSplit(t *testing.T) {
+	t.Parallel()
 	// Composed split: split a profile, then split a child.
 	// Times must be relative to the child's scope, not the global recording.
 	sf := makeStackFile([]stack{
@@ -3005,6 +3172,7 @@ print(sub[1].duration)
 }
 
 func TestComposedSplitTriple(t *testing.T) {
+	t.Parallel()
 	// Triple composition: split → split → split must work correctly.
 	sf := makeStackFile([]stack{
 		{frames: []string{"A"}, lines: []uint32{0}, count: 8, thread: "t1"},
@@ -3054,6 +3222,7 @@ print(inner[1].duration)
 }
 
 func TestBucketSplit(t *testing.T) {
+	t.Parallel()
 	// Split on a bucket-derived profile: times must be relative to bucket window.
 	sf := makeStackFile([]stack{
 		{frames: []string{"A"}, lines: []uint32{0}, count: 4, thread: "t1"},
@@ -3098,6 +3267,7 @@ print(sub[1].duration) # 3.0
 }
 
 func TestProfileDurationJFR(t *testing.T) {
+	t.Parallel()
 	out := mustRunScript(t, fmt.Sprintf(`
 p = open(%q)
 d = p.duration
@@ -3109,6 +3279,7 @@ print(d > 0)
 }
 
 func TestZeroWidthSplitDuration(t *testing.T) {
+	t.Parallel()
 	// split([0.0]) should produce a zero-duration first segment.
 	sf := makeStackFile([]stack{
 		{frames: []string{"A"}, lines: []uint32{0}, count: 1},
@@ -3154,6 +3325,7 @@ print(parts[1].samples)
 }
 
 func TestSplitExceedsScope(t *testing.T) {
+	t.Parallel()
 	// split times beyond the scope duration must be rejected.
 	sf := makeStackFile([]stack{
 		{frames: []string{"A"}, lines: []uint32{0}, count: 1},
@@ -3177,6 +3349,7 @@ func TestSplitExceedsScope(t *testing.T) {
 }
 
 func TestRoundLargeDecimals(t *testing.T) {
+	t.Parallel()
 	// Large decimals must not produce NaN.
 	out := mustRunScript(t, `print(round(1.23, 1000))`)
 	if strings.Contains(out, "nan") || strings.Contains(out, "NaN") {
@@ -3188,6 +3361,7 @@ func TestRoundLargeDecimals(t *testing.T) {
 }
 
 func TestSplitDurationStrings(t *testing.T) {
+	t.Parallel()
 	sf := makeStackFile([]stack{
 		{frames: []string{"A", "B"}, lines: []uint32{0, 0}, count: 9, thread: "t1"},
 	})
@@ -3232,6 +3406,7 @@ print(parts[2].samples)
 }
 
 func TestSplitMixedTypes(t *testing.T) {
+	t.Parallel()
 	sf := makeStackFile([]stack{
 		{frames: []string{"A"}, lines: []uint32{0}, count: 6, thread: "t1"},
 	})
@@ -3276,6 +3451,7 @@ print(parts[2].samples)
 }
 
 func TestSplitInvalidDuration(t *testing.T) {
+	t.Parallel()
 	sf := makeStackFile([]stack{
 		{frames: []string{"A"}, lines: []uint32{0}, count: 1, thread: "t1"},
 	})
@@ -3299,6 +3475,7 @@ func TestSplitInvalidDuration(t *testing.T) {
 }
 
 func TestSplitNegativeDuration(t *testing.T) {
+	t.Parallel()
 	sf := makeStackFile([]stack{
 		{frames: []string{"A"}, lines: []uint32{0}, count: 1, thread: "t1"},
 	})
@@ -3322,6 +3499,7 @@ func TestSplitNegativeDuration(t *testing.T) {
 }
 
 func TestSplitZeroSpanMetadata(t *testing.T) {
+	t.Parallel()
 	// spanNanos == 0 simulates missing chunk-header span metadata.
 	// split must still work, deriving scope from event offsets.
 	sf := makeStackFile([]stack{
@@ -3363,6 +3541,7 @@ print(parts[1].samples)
 }
 
 func TestSplitZeroWidthScopedRejects(t *testing.T) {
+	t.Parallel()
 	// A zero-width scoped profile must reject positive split times.
 	sf := makeStackFile(nil)
 	timed := &parsedProfile{
@@ -3382,6 +3561,7 @@ func TestSplitZeroWidthScopedRejects(t *testing.T) {
 }
 
 func TestProfileStartEnd(t *testing.T) {
+	t.Parallel()
 	sf := makeStackFile([]stack{
 		{frames: []string{"A"}, lines: []uint32{0}, count: 5, thread: "t1"},
 	})
@@ -3413,6 +3593,7 @@ print(p.duration)
 }
 
 func TestProfileStartEndScoped(t *testing.T) {
+	t.Parallel()
 	sf := makeStackFile([]stack{
 		{frames: []string{"A"}, lines: []uint32{0}, count: 6, thread: "t1"},
 	})
@@ -3457,6 +3638,7 @@ print(parts[1].end)
 }
 
 func TestProfileStartEndCollapsed(t *testing.T) {
+	t.Parallel()
 	out := mustRunScript(t, fmt.Sprintf(`
 p = open(%q)
 print(p.start)
@@ -3475,6 +3657,7 @@ print(p.end)
 }
 
 func TestBucketProfileStartEnd(t *testing.T) {
+	t.Parallel()
 	sf := makeStackFile([]stack{
 		{frames: []string{"A"}, lines: []uint32{0}, count: 4, thread: "t1"},
 	})
@@ -3518,6 +3701,7 @@ print(bp.end)
 // TestOpenNegativeStart — open(start="-1s") is rejected
 
 func TestOpenNegativeStart(t *testing.T) {
+	t.Parallel()
 	stderr := runScriptExpectFail(t, fmt.Sprintf(`p = open(%q, start="-1s")`, scriptFixture("cpu.jfr")))
 	if !strings.Contains(stderr, "must not be negative") {
 		t.Fatalf("expected 'must not be negative' in stderr, got %q", stderr)
@@ -3525,6 +3709,7 @@ func TestOpenNegativeStart(t *testing.T) {
 }
 
 func TestOpenNegativeEnd(t *testing.T) {
+	t.Parallel()
 	stderr := runScriptExpectFail(t, fmt.Sprintf(`p = open(%q, end="-500ms")`, scriptFixture("cpu.jfr")))
 	if !strings.Contains(stderr, "must not be negative") {
 		t.Fatalf("expected 'must not be negative' in stderr, got %q", stderr)
@@ -3534,6 +3719,7 @@ func TestOpenNegativeEnd(t *testing.T) {
 // TestTimelineBucketsResolutionConflictScript — timeline(resolution=..., buckets=...) rejected
 
 func TestTimelineBucketsResolutionConflictScript(t *testing.T) {
+	t.Parallel()
 	stderr := runScriptExpectFail(t, fmt.Sprintf(`
 p = open(%q)
 p.timeline(resolution="1s", buckets=10)
@@ -3546,6 +3732,7 @@ p.timeline(resolution="1s", buckets=10)
 // TestPctOfZeroTotalScript — Method.self_pct / total_pct / Thread.pct return 0 on empty profile
 
 func TestPctOfZeroTotalScript(t *testing.T) {
+	t.Parallel()
 	sf := &stackFile{} // zero totalSamples
 	p := newStarlarkProfile(sf, nil, "cpu", "empty")
 	out := mustRunScript(t, `
@@ -3561,6 +3748,7 @@ else:
 }
 
 func TestMethodPctZeroTotal(t *testing.T) {
+	t.Parallel()
 	// Build a profile with a stack but totalSamples forced to 0.
 	sf := &stackFile{
 		stacks: []stack{
@@ -3587,6 +3775,7 @@ for m in methods:
 }
 
 func TestThreadPctZeroTotal(t *testing.T) {
+	t.Parallel()
 	sf := &stackFile{
 		stacks: []stack{
 			{frames: []string{"A"}, lines: []uint32{0}, count: 5, thread: "main"},
@@ -3613,6 +3802,7 @@ for th in threads:
 // Perf event name tests — open() with hardware counter events
 
 func TestScriptOpenBranchMisses(t *testing.T) {
+	t.Parallel()
 	out := mustRunScript(t, fmt.Sprintf(`p = open(%q); print(p.event); print(p.samples)`, scriptFixture("branch-misses.jfr")))
 	lines := strings.Split(strings.TrimSpace(out), "\n")
 	if len(lines) < 2 {
@@ -3628,6 +3818,7 @@ func TestScriptOpenBranchMisses(t *testing.T) {
 }
 
 func TestScriptOpenBranchMissesExplicit(t *testing.T) {
+	t.Parallel()
 	out := mustRunScript(t, fmt.Sprintf(`p = open(%q, event="branch-misses"); print(p.samples)`, scriptFixture("branch-misses.jfr")))
 	samples, err := strconv.Atoi(strings.TrimSpace(out))
 	if err != nil || samples <= 0 {
@@ -3636,6 +3827,7 @@ func TestScriptOpenBranchMissesExplicit(t *testing.T) {
 }
 
 func TestScriptOpenBranchMissesCpuFails(t *testing.T) {
+	t.Parallel()
 	stderr := runScriptExpectFail(t, fmt.Sprintf(`p = open(%q, event="cpu")`, scriptFixture("branch-misses.jfr")))
 	if !strings.Contains(stderr, "cpu") || !strings.Contains(stderr, "not found") {
 		t.Fatalf("expected error about cpu not found, got %q", stderr)
@@ -3643,6 +3835,7 @@ func TestScriptOpenBranchMissesCpuFails(t *testing.T) {
 }
 
 func TestScriptOpenCollapsedStdinRejectsUnknownEvent(t *testing.T) {
+	t.Parallel()
 	code, _, stderr := runScriptCapture(`p = open("-", event="bogus")`, "", nil, testTimeout, strings.NewReader("A;B;C 10\n"))
 	if code == 0 {
 		t.Fatalf("expected non-zero exit code (stderr: %q)", stderr)
@@ -3653,6 +3846,7 @@ func TestScriptOpenCollapsedStdinRejectsUnknownEvent(t *testing.T) {
 }
 
 func TestProfileHotFQNAndCollision(t *testing.T) {
+	t.Parallel()
 	sf := makeStackFile([]stack{
 		{frames: []string{"com/a/Worker.run"}, lines: []uint32{0}, count: 80, thread: "t1"},
 		{frames: []string{"com/b/Worker.run"}, lines: []uint32{0}, count: 20, thread: "t1"},
@@ -3684,6 +3878,7 @@ for m in p.hot(fqn=True):
 }
 
 func TestProfileEventsDeterministicOrder(t *testing.T) {
+	t.Parallel()
 	code := fmt.Sprintf(`print(",".join(open(%q).events))`, scriptFixture("multi.jfr"))
 	first := strings.TrimSpace(mustRunScript(t, code))
 	for i := range 10 {
@@ -3694,6 +3889,7 @@ func TestProfileEventsDeterministicOrder(t *testing.T) {
 }
 
 func TestScriptNonFiniteAndKwargsValidation(t *testing.T) {
+	t.Parallel()
 	jfr := scriptFixture("cpu.jfr")
 	cases := []struct {
 		name   string
@@ -3754,6 +3950,7 @@ func TestScriptNonFiniteAndKwargsValidation(t *testing.T) {
 }
 
 func TestCLIScriptNonPositiveTimeout(t *testing.T) {
+	t.Parallel()
 	for _, val := range []string{"0s", "-1s"} {
 		code, _, stderr := runCLIForTest(t, []string{"script", "--timeout", val, "-c", `print(1)`}, nil)
 		if code != 2 {
@@ -3766,6 +3963,7 @@ func TestCLIScriptNonPositiveTimeout(t *testing.T) {
 }
 
 func TestStarlarkAttrSpecConsistency(t *testing.T) {
+	t.Parallel()
 	sf := makeStackFile([]stack{
 		{frames: []string{"com/example/App.run"}, lines: []uint32{42}, count: 10, thread: "main"},
 	})

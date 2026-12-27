@@ -5,6 +5,7 @@ description: >
   performance regression, collapsed stacks.
 allowed-tools: Bash, Read, Grep, Glob
 ---
+<!-- ap-query: asprof={{ASPROF_PATH}} -->
 
 # Performance Analysis
 

@@ -10,7 +10,7 @@
 ## Project Structure & Module Organization
 - The repository is a single Go CLI module (`go.mod`) with command dispatch in `main.go`.
 - Commands are split into root-level files like `hot.go`, `tree.go`, `diff.go`, `events.go`, and `init.go`.
-- Tests live primarily in `main_test.go`; profiling fixtures are in `testdata/` (`*.jfr`, `*.jfr.gz`).
+- Tests are split into command/subsystem files (`parse_test.go`, `hot_test.go`, `tree_test.go`, `diff_test.go`, `timeline_test.go`, `init_test.go`, `cli_test.go`, `script_test.go`, etc.); profiling fixtures are in `testdata/` (`*.jfr`, `*.jfr.gz`).
 - Fixture generation utilities are under `testdata/gen/` (`generate.sh`, `Workload.java`).
 - CI and release automation are defined in `.github/workflows/` and `.goreleaser.yml`.
 
@@ -36,7 +36,7 @@
 ## Testing Guidelines
 - Test extensively: add both unit tests and integration-style CLI tests for all meaningful changes.
 - Include edge cases (empty input, invalid flags, missing files, unknown events, tiny/huge sample counts) and regression cases for fixed bugs.
-- Write table-driven tests with `TestXxx` naming in `main_test.go`.
+- Write table-driven tests with `TestXxx` naming in the corresponding `*_test.go` file.
 - Cover both data-path logic and CLI behavior (flags, output, and failure paths).
 - When adding profiler scenarios, store fixtures in `testdata/` and regenerate via `testdata/gen/generate.sh` instead of hand-editing binaries.
 - Before opening a PR, run `go test -v ./...` and at least one CLI smoke command.

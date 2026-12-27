@@ -412,19 +412,31 @@ func expandPath(p string) string {
 	return abs
 }
 
-// asprofRe matches profiling command lines like `/path/to/asprof -d 30 ...`
+// asprofRe is a legacy fallback for SKILL.md files rendered before the
+// metadata comment was added.
 var asprofRe = regexp.MustCompile("^`(.+?)\\s+-d\\s+30")
 
-// extractAsprofFromSkill parses a rendered SKILL.md and extracts the asprof
-// binary path from profiling command lines (e.g. "`/usr/bin/asprof -d 30 ...`").
+const asprofMetaPrefix = "<!-- ap-query: asprof="
+const asprofMetaSuffix = " -->"
+
+// extractAsprofFromSkill reads the embedded asprof metadata comment from a
+// rendered SKILL.md, falling back to legacy command-line matching.
 func extractAsprofFromSkill(content string) string {
 	for _, line := range strings.Split(content, "\n") {
-		line = strings.TrimSpace(line)
-		idx := strings.Index(line, "`")
+		trimmed := strings.TrimSpace(line)
+		if rest, ok := strings.CutPrefix(trimmed, asprofMetaPrefix); ok {
+			if p, ok := strings.CutSuffix(rest, asprofMetaSuffix); ok {
+				return strings.TrimSpace(p)
+			}
+		}
+	}
+	for _, line := range strings.Split(content, "\n") {
+		trimmed := strings.TrimSpace(line)
+		idx := strings.Index(trimmed, "`")
 		if idx < 0 {
 			continue
 		}
-		if m := asprofRe.FindStringSubmatch(line[idx:]); m != nil {
+		if m := asprofRe.FindStringSubmatch(trimmed[idx:]); m != nil {
 			return m[1]
 		}
 	}

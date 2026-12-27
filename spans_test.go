@@ -20,6 +20,7 @@ const (
 )
 
 func TestSpanFilterParse(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		name    string
 		tag     string
@@ -54,6 +55,7 @@ func TestSpanFilterParse(t *testing.T) {
 }
 
 func TestSpanFilterMatches(t *testing.T) {
+	t.Parallel()
 	f, err := parseSpanFilter("trades~9|q:.*", "100ms")
 	if err != nil {
 		t.Fatal(err)
@@ -80,6 +82,7 @@ func TestSpanFilterMatches(t *testing.T) {
 }
 
 func TestSpanIndexContains(t *testing.T) {
+	t.Parallel()
 	spans := []spanEvent{
 		{tid: 1, offsetNanos: 100, durationNanos: 100, tag: "a"}, // [100, 200)
 		{tid: 1, offsetNanos: 150, durationNanos: 100, tag: "a"}, // [150, 250) nested
@@ -123,6 +126,7 @@ func TestSpanIndexContains(t *testing.T) {
 }
 
 func TestSamplesInSpansIgnoresZeroDuration(t *testing.T) {
+	t.Parallel()
 	stats := map[string]*spanTagStats{
 		"zero": {tag: "zero", poolHint: make(map[string]int)},
 	}
@@ -137,6 +141,7 @@ func TestSamplesInSpansIgnoresZeroDuration(t *testing.T) {
 }
 
 func TestSpanTicksToNanos(t *testing.T) {
+	t.Parallel()
 	const tps = 3_000_000_000 // TSC-like frequency that does not divide 1e9
 	const hdrNanos = 10_000_000_000
 	// span started 1s before this chunk's first tick: signed delta must not wrap
@@ -153,6 +158,7 @@ func TestSpanTicksToNanos(t *testing.T) {
 }
 
 func TestTicksDurationToNanos(t *testing.T) {
+	t.Parallel()
 	if got := ticksDurationToNanos(1_000_000_000, 1_000_000_000); got != 1e9 {
 		t.Errorf("1s at 1GHz = %d", got)
 	}
@@ -165,6 +171,7 @@ func TestTicksDurationToNanos(t *testing.T) {
 }
 
 func TestSpansCommandSummary(t *testing.T) {
+	t.Parallel()
 	code, stdout, stderr := runCLIForTest(t, []string{"spans", spansFixture}, nil)
 	if code != 0 {
 		t.Fatalf("exit %d, stderr: %s", code, stderr)
@@ -190,6 +197,7 @@ func TestSpansCommandSummary(t *testing.T) {
 }
 
 func TestSpansCommandList(t *testing.T) {
+	t.Parallel()
 	code, stdout, _ := runCLIForTest(t, []string{"spans", spansFixture, "--list", "--top", "3"}, nil)
 	if code != 0 {
 		t.Fatalf("exit %d", code)
@@ -212,6 +220,7 @@ func TestSpansCommandList(t *testing.T) {
 }
 
 func TestSpansCommandThreadFilter(t *testing.T) {
+	t.Parallel()
 	code, stdout, _ := runCLIForTest(t, []string{"spans", spansFixture, "--thread", "no-such-thread"}, nil)
 	if code != 0 {
 		t.Fatalf("exit %d", code)
@@ -231,6 +240,7 @@ func TestSpansCommandThreadFilter(t *testing.T) {
 }
 
 func TestSpansMultichunk(t *testing.T) {
+	t.Parallel()
 	parsed, err := parseJFRData(spansMultichunkFixture, singleEventType("cpu"), parseOpts{collectSpans: true})
 	if err != nil {
 		t.Fatal(err)
@@ -270,6 +280,7 @@ func TestSpansMultichunk(t *testing.T) {
 }
 
 func TestSpansCommandFilters(t *testing.T) {
+	t.Parallel()
 	code, stdout, _ := runCLIForTest(t, []string{"spans", spansFixture, "--span", "nomatch"}, nil)
 	if code != 0 || !strings.Contains(stdout, "No spans match.") {
 		t.Errorf("expected no match, exit %d:\n%s", code, stdout)
@@ -289,6 +300,7 @@ func TestSpansCommandFilters(t *testing.T) {
 }
 
 func TestSpanFilterOnHot(t *testing.T) {
+	t.Parallel()
 	all := totalSamplesFromHot(t, []string{"hot", spansFixture, "--thread", "DestroyJavaVM"})
 	inside := totalSamplesFromHot(t, []string{"hot", spansFixture, "--thread", "DestroyJavaVM", "--span", "inside"})
 	if all == 0 || inside == 0 {

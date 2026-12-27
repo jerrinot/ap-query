@@ -53,6 +53,7 @@ func samplesContainingMethod(sf *stackFile, pattern string) int {
 }
 
 func TestJFRMultiChunkFixtureHasMultipleChunks(t *testing.T) {
+	t.Parallel()
 	path := jfrFixture("multichunk.jfr")
 	chunks, err := countJFRChunks(path)
 	if err != nil {
@@ -72,6 +73,7 @@ func TestJFRMultiChunkFixtureHasMultipleChunks(t *testing.T) {
 }
 
 func TestParseJFRDataMultiChunkAllEventsMatchesSingleCPU(t *testing.T) {
+	t.Parallel()
 	path := jfrFixture("multichunk.jfr")
 
 	parsedAll, err := parseJFRData(path, allEventTypes(), parseOpts{})
@@ -101,6 +103,7 @@ func TestParseJFRDataMultiChunkAllEventsMatchesSingleCPU(t *testing.T) {
 }
 
 func TestJFRMultiChunkAlternatingPhasesPresent(t *testing.T) {
+	t.Parallel()
 	sf, _, err := openInput(jfrFixture("multichunk.jfr"), "cpu")
 	if err != nil {
 		t.Fatalf("openInput: %v", err)

@@ -6,6 +6,7 @@ import (
 )
 
 func TestUserEventFields(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		data string
 		want map[string]string
@@ -24,6 +25,7 @@ func TestUserEventFields(t *testing.T) {
 }
 
 func TestUserEventDuringIntervals(t *testing.T) {
+	t.Parallel()
 	events := []userEvent{
 		{tid: 1, name: "work", data: "dur_ns=10", offsetNanos: 22},
 		{tid: 1, name: "work", data: "dur_ns=10", offsetNanos: 20},

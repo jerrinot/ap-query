@@ -9,6 +9,7 @@ import (
 )
 
 func TestSampleSetAggregatedAndTimedParity(t *testing.T) {
+	t.Parallel()
 	events := []timedEvent{
 		{offsetNanos: 1_000_000_000, stackKey: "Root;Work;Hot", frames: []string{"Root", "Work", "Hot"}, lines: []uint32{0, 0, 0}, thread: "worker-1", weight: 5},
 		{offsetNanos: 2_000_000_000, stackKey: "Root;java/lang/Object.wait", frames: []string{"Root", "java/lang/Object.wait"}, lines: []uint32{0, 0}, thread: "worker-1", weight: 3},
@@ -55,6 +56,7 @@ func TestSampleSetAggregatedAndTimedParity(t *testing.T) {
 }
 
 func TestLoadRecordingAllFormats(t *testing.T) {
+	t.Parallel()
 	// Collapsed file
 	dir := t.TempDir()
 	collapsedPath := filepath.Join(dir, "sample.txt")
@@ -88,6 +90,7 @@ func TestLoadRecordingAllFormats(t *testing.T) {
 }
 
 func TestStarlarkTimedFilterAndDuringDoNotMutateParent(t *testing.T) {
+	t.Parallel()
 	out := mustRunScript(t, `
 p = open("testdata/user-events.jfr", start="0s")
 orig = p.samples

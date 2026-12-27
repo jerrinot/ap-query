@@ -20,6 +20,7 @@ func legacyBuildStackKeyWithLines(frames []string, lines []uint32) string {
 }
 
 func TestDigitsUint32(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		n    uint32
 		want int
@@ -54,6 +55,7 @@ func TestDigitsUint32(t *testing.T) {
 }
 
 func TestBuildStackKeyWithLinesMatchesLegacy(t *testing.T) {
+	t.Parallel()
 	r := rand.New(rand.NewSource(42))
 
 	// Include edge cases first.
