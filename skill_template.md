@@ -135,12 +135,44 @@ samples to the work they belong to, across every thread that worked on it.
 - `--span REGEX` on `hot`, `tree`, `callers`, `threads`, `timeline`, ... keeps only samples that
   fall inside a matching span on the same thread. The regex must match the whole tag, so
   `--span 'trades~9'` is exact and `--span 'trades~9.*'` also matches its commits.
-- `--span-min DURATION` keeps samples inside spans that lasted at least that long, e.g.
-  `--span 'q:.*' --span-min 500ms` = what slow queries were doing.
-- Spans are per thread: a sample matches when a span was open on its own thread. Nested spans
-  count once. Tags are free text set by the application; use `spans` to discover them.
+- `--span-min DURATION` tests each individual interval. A 300 ms query can consist
+  entirely of 2 ms tasks. Use `--operation-min` below to find slow QuestDB operations.
+- A sample matches a span on its own thread. Nested spans count
+  once. Use `spans` to discover the application's tags.
 - Wall-clock recordings include idle threads, so shares in `spans` are small; compare rows
   against each other, or use `--event cpu`.
+
+## QuestDB operations (JFR only)
+
+Use `events` to check for `questdb.query` or `questdb.wal.txn` completion events and
+`spans` to check for task tags. To profile all recorded tasks of slow operations across
+workers, use the same selection on `hot`, `tree`, `threads`, `spans`, `timeline` or `user-events`.
+
+```sh
+{{AP_QUERY_PATH}} hot profile.jfr -e cpu --operation questdb.query --operation-min 100ms
+{{AP_QUERY_PATH}} user-events profile.jfr --type questdb.query --operation questdb.query --operation-min 100ms --list --sort elapsed_ns --top 5
+{{AP_QUERY_PATH}} threads profile.jfr --operation questdb.wal.txn --operation-min 50ms
+{{AP_QUERY_PATH}} user-events profile.jfr --type questdb.mmap --operation questdb.wal.txn --operation-min 50ms --span '.*:copy'
+```
+
+- Query selection uses `elapsed_ns` including client wait and joins `id` to `q:<id>:reduce`.
+  WAL selection uses `dur_ns` and joins `table_id`, `seq_from` and `attempt` to the apply,
+  partition, open and copy phases. Attempt 1 has no suffix. Attempt 2 uses `wal:7:31:retry2:copy`.
+- `--operation-min` is inclusive. Omit it for all valid completions of the given type.
+  Both flags require a value when present. Completions outside the requested time window
+  or thread still identify tasks. The CLI keeps all tasks with matching IDs, even
+  when QuestDB emits the completion event late.
+- If an operation began before recording started, only part of its work is visible.
+  Check stderr for how many selected operations have task spans before interpreting empty output.
+  A serial query may have no task spans. Samples cover only instrumented phases.
+- `user-events` and timeline overlays include the selected completions themselves and
+  events emitted within their tasks. Adding `--span` or `--span-min` requires a matching
+  interval at emission. A query usually completes after its last reduction.
+- `--during questdb.wal.txn` restricts samples to the emitting thread's intervals and can
+  drop helpers. Use `--operation questdb.wal.txn` alone to follow the whole batch.
+- If warnings mention missing or invalid completions, check raw tasks with
+  `--span 'q:.*:reduce'` or `--span 'wal:.*'` without `--operation`. Never sum overlapping
+  task durations to estimate latency.
 
 ## User events (JFR only)
 
@@ -194,7 +226,7 @@ and diff (per category), lines and threads all. Negative numbers are an error.
 
 If no samples are left, commands print one line instead of a result, and it names the cause:
 - `no samples: all 1980 samples removed by --thread worker` — loosen or fix that filter.
-  With several scope flags (`--from`, `--span`, `--during`, ...) the line lists all of them. Drop one at a time.
+  With several scope flags (`--from`, `--span`, `--operation`, `--during`, ...) the line lists all of them. Drop one at a time.
 - `no samples: x.jfr has no sample events` — nothing was sampled. Check `events` for user events.
 
 `collapse` prints this line on stderr to keep stdout clean. `info` shows it next to `Total samples: 0`.

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -175,6 +176,7 @@ type spanEvent struct {
 }
 
 type parseOpts struct {
+	operation         *operationFilter
 	during            *userFilter
 	countUsers        bool
 	collectUsers      bool     // retain payloads, otherwise userTypes only requests timestamps
@@ -182,8 +184,8 @@ type parseOpts struct {
 	collectTimestamps bool
 	window            *durationWindow // nil = no time filter
 	warnLargeCount    bool            // when true, warn if >10M events
-	collectSpans      bool            // collect profiler.Span events into parsedProfile.spans
-	spanFilter        *spanFilter     // when set, keep only samples inside matching spans (implies collectTimestamps)
+	collectSpans      bool            // select spans for display, keeping the full sample denominator
+	spanFilter        *spanFilter     // otherwise restrict samples and user events to matching spans
 	errOut            io.Writer       // destination for parser warnings (nil suppresses warnings)
 }
 
@@ -518,8 +520,9 @@ func parseJFR(buf []byte, stackEvents map[string]struct{}, opts parseOpts) (*par
 	// (raw OS tids) and therefore resolved directly per event.
 	stackCache := make(map[types.StackTraceRef]*cachedStackTrace)
 
-	collectSpans := opts.collectSpans || opts.spanFilter != nil
-	collectTimestamps := opts.collectTimestamps || opts.spanFilter != nil || opts.during != nil
+	filterSpans := opts.spanFilter != nil || opts.operation != nil
+	collectSpans := opts.collectSpans || filterSpans
+	collectTimestamps := opts.collectTimestamps || filterSpans || opts.during != nil
 	var timedByEvent map[string][]timedEvent
 	if collectTimestamps {
 		timedByEvent = make(map[string][]timedEvent, len(wantEvents))
@@ -632,20 +635,16 @@ func parseJFR(buf []byte, stackEvents map[string]struct{}, opts parseOpts) (*par
 		}
 	}
 
-	if opts.spanFilter != nil {
-		// Spans are written when they end, i.e. after the samples they cover, hence the filter
-		// runs once the whole file is read.
+	// A completion in a later chunk can identify earlier tasks.
+	if users.operations != nil {
+		spans = users.operations.selectSpans(spans, opts.errOut)
+	}
+	if opts.collectSpans && opts.spanFilter != nil {
+		spans = slices.DeleteFunc(spans, func(s spanEvent) bool { return !opts.spanFilter.matches(&s) })
+	}
+	if filterSpans && !opts.collectSpans {
 		index := newSpanIndex(spans, opts.spanFilter)
-		if len(users.events) > 0 {
-			filtered := users.events[:0]
-			for _, e := range users.events {
-				if index.contains(e.tid, e.offsetNanos) {
-					filtered = append(filtered, e)
-				}
-			}
-			users.events = filtered
-		}
-
+		users.filterBySpans(index, opts.spanFilter != nil)
 		for eventType, events := range timedByEvent {
 			timedByEvent[eventType] = index.filterTimed(events)
 		}

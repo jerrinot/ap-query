@@ -671,7 +671,7 @@ func makeOverlays(events []userEvent, names []string, thread string, from, to in
 		byName[name] = cols[i].counts
 	}
 	for _, e := range events {
-		if counts := byName[e.name]; counts != nil && e.inScope(from, to, thread, nil) {
+		if counts := byName[e.name]; counts != nil && e.inScope(from, to, thread) {
 			counts[bucket(e.offsetNanos)]++
 		}
 	}

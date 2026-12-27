@@ -29,7 +29,8 @@ func newUserEventsCmd(ioStreams appIO) *cobra.Command {
 		Short: "Summarize or list async-profiler user events (JFR only)",
 		Long: `Summarize profiler.UserEvent records by type or by a key=value field.
 Durations use nonnegative dur_ns values. Filters select events at their
-emission time, including --span on the emitting thread. --list prints
+emission time. --operation includes selected completions and events inside
+their tasks. --span and --span-min require a matching open task. --list prints
 recording offsets in time order unless --sort specifies a payload field.
 --sort compares decimal values exactly, then text, then missing fields.
 --group-by prints <missing> for absent keys and quotes ambiguous labels
@@ -61,12 +62,18 @@ func (o *userOptions) run(ioStreams appIO, path string) error {
 	if err != nil {
 		return err
 	}
-	window, sf, err := o.parseScope()
+	req, err := o.parseScope(path)
 	if err != nil {
 		return err
 	}
-	from, to := window.bounds()
-	lo := loadOpts{requireJFR: "user-events requires a JFR file", collectUsers: true, collectSpans: sf != nil, errOut: ioStreams.err}
+	from, to := req.window.bounds()
+	lo := loadOpts{
+		requireJFR:   "user-events requires a JFR file",
+		collectUsers: true,
+		spanFilter:   req.spanFilter,
+		operation:    req.operation,
+		errOut:       ioStreams.err,
+	}
 	if o.name != "" {
 		lo.userTypes = []string{o.name}
 	}
@@ -78,13 +85,9 @@ func (o *userOptions) run(ioStreams appIO, path string) error {
 	if err = checkUserType(p.userCounts, o.name); err != nil {
 		return err
 	}
-	var spans *spanIndex
-	if sf != nil {
-		spans = newSpanIndex(p.spans, sf)
-	}
 	events := p.userEvents[:0]
 	for _, e := range p.userEvents {
-		if !e.inScope(from, to, o.thread, spans) || !e.matchesFields(where) {
+		if !e.inScope(from, to, o.thread) || !e.matchesFields(where) {
 			continue
 		}
 		events = append(events, e)
@@ -99,9 +102,9 @@ func (o *userOptions) run(ioStreams appIO, path string) error {
 	return o.printSummary(ioStreams.out, events)
 }
 
-func (e userEvent) inScope(from, to int64, thread string, spans *spanIndex) bool {
+func (e userEvent) inScope(from, to int64, thread string) bool {
 	return (from < 0 || e.offsetNanos >= from) && (to < 0 || e.offsetNanos < to) &&
-		strings.Contains(e.thread, thread) && (spans == nil || spans.contains(e.tid, e.offsetNanos))
+		strings.Contains(e.thread, thread)
 }
 
 func userDuration(ns int64) string {

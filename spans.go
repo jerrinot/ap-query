@@ -27,7 +27,10 @@ the work in this recording".
 --list: the longest spans, one row each, with UTC start time and offset. Use it to find the
 slowest commit or request, then drill down with --span TAG on hot/tree/callers/timeline.
 
---span/--span-min restrict which spans are shown. --thread and --from/--to restrict the samples
+--operation questdb.query --operation-min 100ms selects queries that took at least 100ms
+and matches their tasks by query ID. --operation questdb.wal.txn matches tasks by table ID,
+first transaction and retry attempt. --span and --span-min further
+restrict individual spans by tag and length. --thread and --from/--to restrict the samples
 counted. With --list they restrict the spans instead, to those on matching threads that overlap
 the window. --during, --during-min and --where filter summary samples and cannot be used with --list.`,
 		Args: cobra.ExactArgs(1),
@@ -40,10 +43,6 @@ the window. --during, --during-min and --where filter summary samples and cannot
 				return err
 			}
 			req.requireJFR = "spans requires a JFR file (spans are async-profiler JFR events)"
-			// The command shows spans and counts samples inside them itself; the sample filter
-			// must not be applied up front, it would hide the samples of the other tags.
-			filter := req.spanFilter
-			req.spanFilter = nil
 			req.collectSpans = true
 			lp, err := loadProfile(ioStreams, req)
 			if err != nil {
@@ -55,13 +54,13 @@ the window. --during, --during-min and --where filter summary samples and cannot
 				fmt.Fprintln(ioStreams.err, "warning: recording has no profiler.Span events (needs async-profiler 4.5+ and an instrumented application)")
 			}
 			if list {
-				cmdSpansList(ioStreams.out, lp.rec.parsed, filter, shared.thread, req.window, top)
+				cmdSpansList(ioStreams.out, lp.rec.parsed, shared.thread, req.window, top)
 			} else {
 				samples := lp.samples.filterThread(shared.thread)
 				if shared.noIdle {
 					samples = samples.filterIdle()
 				}
-				cmdSpansSummary(ioStreams.out, lp.rec.parsed, lp.eventType, samples.timed, filter, top)
+				cmdSpansSummary(ioStreams.out, lp.rec.parsed, lp.eventType, samples.timed, top)
 			}
 			return nil
 		},
@@ -94,9 +93,6 @@ func samplesInSpans(spans []spanEvent, events []timedEvent, stats map[string]*sp
 	byTid := make(map[uint64][]boundary)
 	for i := range spans {
 		s := &spans[i]
-		if _, ok := stats[s.tag]; !ok {
-			continue
-		}
 		// A zero-length [start, end) interval covers no samples. Adding separate
 		// end/start boundaries at the same timestamp would leave the tag open.
 		if s.durationNanos <= 0 {
@@ -147,13 +143,10 @@ func samplesInSpans(spans []spanEvent, events []timedEvent, stats map[string]*sp
 	}
 }
 
-func cmdSpansSummary(w io.Writer, parsed *parsedProfile, eventType string, events []timedEvent, filter *spanFilter, top int) {
+func cmdSpansSummary(w io.Writer, parsed *parsedProfile, eventType string, events []timedEvent, top int) {
 	stats := make(map[string]*spanTagStats)
 	for i := range parsed.spans {
 		s := &parsed.spans[i]
-		if !filter.matches(s) {
-			continue
-		}
 		st := stats[s.tag]
 		if st == nil {
 			st = &spanTagStats{tag: s.tag, threads: make(map[uint64]struct{}), poolHint: make(map[string]int)}
@@ -200,11 +193,11 @@ func cmdSpansSummary(w io.Writer, parsed *parsedProfile, eventType string, event
 	}
 }
 
-func cmdSpansList(w io.Writer, parsed *parsedProfile, filter *spanFilter, thread string, window *durationWindow, top int) {
+func cmdSpansList(w io.Writer, parsed *parsedProfile, thread string, window *durationWindow, top int) {
 	spans := make([]*spanEvent, 0, len(parsed.spans))
 	for i := range parsed.spans {
 		s := &parsed.spans[i]
-		if filter.matches(s) && strings.Contains(s.thread, thread) && window.overlaps(s.offsetNanos, s.durationNanos) {
+		if strings.Contains(s.thread, thread) && window.overlaps(s.offsetNanos, s.durationNanos) {
 			spans = append(spans, s)
 		}
 	}

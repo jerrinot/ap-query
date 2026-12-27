@@ -71,11 +71,13 @@ func (e *exitError) Error() string { return e.msg }
 // ---------------------------------------------------------------------------
 
 type scopeFlags struct {
-	thread  string
-	from    string
-	to      string
-	span    string
-	spanMin string
+	thread       string
+	from         string
+	to           string
+	span         string
+	spanMin      string
+	operation    string
+	operationMin string
 }
 
 type sharedFlags struct {
@@ -101,35 +103,50 @@ func (s *scopeFlags) register(cmd *cobra.Command) {
 	cmd.Flags().StringVar(&s.from, "from", "", "Start of time window (JFR only)")
 	cmd.Flags().StringVar(&s.to, "to", "", "End of time window (JFR only)")
 	cmd.Flags().StringVar(&s.span, "span", "", "Match spans by whole-tag regular expression (JFR only)")
-	cmd.Flags().StringVar(&s.spanMin, "span-min", "", "Match spans of at least this duration, e.g. 500ms (JFR only)")
+	cmd.Flags().StringVar(&s.spanMin, "span-min", "", "Minimum duration of each individual span, e.g. 500ms (JFR only)")
+	cmd.Flags().Func("operation", "Select tasks across threads by completion `TYPE` (questdb.query or questdb.wal.txn, JFR only)", nonEmptyValue(&s.operation))
+	cmd.Flags().Func("operation-min", "Minimum `DURATION` of the whole operation, e.g. 100ms (query elapsed_ns or WAL dur_ns)", nonEmptyValue(&s.operationMin))
 }
 
-// parseScope parses the time window and the span filter.
-func (s *scopeFlags) parseScope() (*durationWindow, *spanFilter, error) {
+func nonEmptyValue(dst *string) func(string) error {
+	return func(value string) error {
+		if value == "" {
+			return errors.New("must not be empty")
+		}
+		*dst = value
+		return nil
+	}
+}
+
+// parseScope builds the selection shared by sample and user-event commands.
+func (s *scopeFlags) parseScope(path string) (profileRequest, error) {
+	req := profileRequest{path: path}
 	window, err := parseDurationWindow("--from", s.from, "--to", s.to)
 	if err != nil {
-		return nil, nil, err
+		return req, err
 	}
-	spans, err := parseSpanFilter(s.span, s.spanMin)
-	if err != nil {
-		return nil, nil, err
+	if window.specified {
+		req.window = &window
 	}
-	if !window.specified {
-		return nil, spans, nil
+	if req.spanFilter, err = parseSpanFilter(s.span, s.spanMin); err != nil {
+		return req, err
 	}
-	return &window, spans, nil
+	req.operation, err = parseOperation(s.operation, s.operationMin)
+	return req, err
 }
 
 func (s *sharedFlags) toRequest(path string) (profileRequest, error) {
-	req := profileRequest{path: path, event: s.event, scope: s.scopeArgs()}
-	var err error
-	if req.window, req.spanFilter, err = s.parseScope(); err != nil {
+	req, err := s.parseScope(path)
+	if err != nil {
 		return req, err
 	}
+	req.event, req.scope = s.event, s.scopeArgs()
 	if req.during, err = parseDuring(s.during, s.duringMin, s.where); err != nil {
 		return req, err
 	}
 	switch {
+	case s.operation != "":
+		req.requireJFR = "--operation requires a JFR file"
 	case req.spanFilter != nil:
 		req.requireJFR = "--span/--span-min require a JFR file (spans are async-profiler JFR events)"
 	case req.during != nil:
@@ -152,6 +169,8 @@ func (s *sharedFlags) scopeArgs() string {
 	add("--to", s.to)
 	add("--span", s.span)
 	add("--span-min", s.spanMin)
+	add("--operation", s.operation)
+	add("--operation-min", s.operationMin)
 	add("--during", s.during)
 	add("--during-min", s.duringMin)
 	for _, term := range s.where {
@@ -215,7 +234,7 @@ func newRootCmd(ioStreams appIO) *cobra.Command {
 
 Input formats, detected from the content (gzip is fine, file names don't matter):
   JFR              full feature set, needs a file path
-  pprof            no timeline/--from/--to/--span/--during
+  pprof            no timeline/--from/--to/--span/--during/--operation
   collapsed text   one "frame;frame count" per line; no event types
   -                stdin: pprof or collapsed text
 
@@ -226,6 +245,7 @@ Examples:
   ap-query info profile.jfr
   ap-query user-events profile.jfr
   ap-query hot profile.jfr --during demo.write --during-min 100ms
+  ap-query hot profile.jfr --operation questdb.query --operation-min 100ms
   ap-query hot profile.jfr --event cpu --top 20
   ap-query hot cpu.pb.gz
   ap-query timeline profile.jfr

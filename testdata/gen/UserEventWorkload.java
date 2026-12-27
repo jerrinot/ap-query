@@ -29,6 +29,10 @@ public class UserEventWorkload {
                 FunctionDescriptor.of(JAVA_INT, ADDRESS));
         emit = linker.downcallHandle(library.findOrThrow("asprof_emit_jfr_event"),
                 FunctionDescriptor.of(ADDRESS, JAVA_INT, ADDRESS, JAVA_LONG));
+        if (args.length > 1 && args[1].equals("operations")) {
+            operations();
+            return;
+        }
         // Change pool IDs across JVMs for the multi-chunk test.
         boolean second = args.length > 1 && args[1].equals("second");
         int first = type(second ? "demo.raw" : "demo.write");
@@ -51,13 +55,57 @@ public class UserEventWorkload {
                 throw new AssertionError(t);
             }
         }, second ? "second-worker" : "demo-worker");
+        startWorker(worker);
+        busy(450);
+        worker.join();
+    }
+
+    // Two queries share a reducer. The slow query completes in the next
+    // chunk. A WAL batch and its replay use the same table and sequence.
+    static void operations() throws Throwable {
+        int query = type("questdb.query");
+        int wal = type("questdb.wal.txn");
+        int mmap = type("questdb.mmap");
+        Thread worker = new Thread(() -> {
+            try {
+                long slow = Span.start();
+                busy(100);
+                record(mmap, "len=4096");
+                Span.end(slow, "q:0:reduce");
+                long fast = Span.start();
+                busy(40);
+                Span.end(fast, "q:10:reduce");
+                long copy = Span.start();
+                busy(80);
+                record(mmap, "len=8192");
+                Span.end(copy, "wal:7:31:retry2:copy");
+            } catch (Throwable t) {
+                throw new AssertionError(t);
+            }
+        }, "helper");
+        startWorker(worker);
+        long start = Span.start();
+        busy(70);
+        Span.end(start, "q:0:reduce");
+        start = Span.start();
+        busy(20);
+        record(wal, "table=trades table_id=7 seq_from=31 seq_to=32 dur_ns=20000000");
+        Span.end(start, "wal:7:31:apply");
+        start = Span.start();
+        worker.join();
+        record(wal, "table=trades table_id=7 seq_from=31 seq_to=32 attempt=2 dur_ns=150000000");
+        Span.end(start, "wal:7:31:retry2:apply");
+        record(query, "id=10 elapsed_ns=90000000 client_wait_ns=0 outcome=error");
+        Thread.sleep(6_000); // rotate the JFR chunk before publishing the query ID
+        record(query, "id=0 elapsed_ns=6250000000 client_wait_ns=6000000000 outcome=ok");
+    }
+
+    static void startWorker(Thread worker) {
         worker.setUncaughtExceptionHandler((thread, error) -> {
             error.printStackTrace();
             System.exit(1);
         });
         worker.start();
-        busy(450);
-        worker.join();
     }
 
     static int type(String name) throws Throwable {

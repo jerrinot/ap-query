@@ -3,8 +3,8 @@
 # Generate JFR test fixtures using async-profiler.
 # Prerequisites: java (17+), async-profiler with libasyncProfiler.so
 #
-# Usage: ./generate.sh [/path/to/libasyncProfiler.so] [user-events]
-# The user-events fixture requires JDK 22+ and async-profiler 4.5+ (Span API).
+# Usage: ./generate.sh [/path/to/libasyncProfiler.so] [user-events|operations]
+# User event and operation fixtures require JDK 22+ and async-profiler 4.5+.
 #
 set -euo pipefail
 
@@ -69,9 +69,19 @@ profile() {
     echo "  → $basename: ${size} bytes"
 }
 
-if [[ "${2:-}" == user-events ]] || javac -version 2>&1 | grep -Eq '^javac (2[2-9]|[3-9][0-9])'; then
+if [[ "${2:-}" == user-events || "${2:-}" == operations ]] || javac -version 2>&1 | grep -Eq '^javac (2[2-9]|[3-9][0-9])'; then
     javac -cp "$SCRIPT_DIR" -d "$SCRIPT_DIR" "$SCRIPT_DIR/UserEventWorkload.java"
     # Keep JVM properties, host details and library paths out of fixtures.
+    if [[ "${2:-}" != user-events ]]; then
+        outfile="$TESTDATA_DIR/operations.jfr"
+        java --enable-native-access=ALL-UNNAMED \
+            -agentpath:"$AP_LIB"="start,cpu,wall,interval=2ms,wall=20ms,chunktime=5,jfropts=31,file=$outfile" \
+            -cp "$SCRIPT_DIR" UserEventWorkload "$AP_LIB" operations
+        if [[ "${2:-}" == operations ]]; then
+            jfr print --events profiler.UserEvent,profiler.Span "$outfile"
+            exit 0
+        fi
+    fi
     outfile="$TESTDATA_DIR/user-events.jfr"
     java --enable-native-access=ALL-UNNAMED \
         -agentpath:"$AP_LIB"="start,cpu,wall,interval=2ms,jfropts=31,file=$outfile" \
@@ -129,7 +139,7 @@ AP_QUERY="${AP_QUERY:-go run $SCRIPT_DIR/../..}"
 for f in "$TESTDATA_DIR"/cpu.jfr* "$TESTDATA_DIR"/wall.jfr* "$TESTDATA_DIR"/alloc.jfr* \
          "$TESTDATA_DIR"/lock.jfr* "$TESTDATA_DIR"/branch-misses.jfr* \
          "$TESTDATA_DIR"/branch-misses-all.jfr* "$TESTDATA_DIR"/multi.jfr* \
-         "$TESTDATA_DIR"/user-events*.jfr* "$TESTDATA_DIR"/multichunk.jfr* "$TESTDATA_DIR"/spans.jfr* "$TESTDATA_DIR"/spans-multichunk.jfr*; do
+         "$TESTDATA_DIR"/user-events*.jfr* "$TESTDATA_DIR"/operations*.jfr* "$TESTDATA_DIR"/multichunk.jfr* "$TESTDATA_DIR"/spans.jfr* "$TESTDATA_DIR"/spans-multichunk.jfr*; do
     if [[ -f "$f" ]]; then
         echo "  $(basename "$f"):"
         $AP_QUERY events "$f" 2>&1 | sed 's/^/    /'

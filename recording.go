@@ -15,6 +15,7 @@ type loadOpts struct {
 	collectTimed   bool
 	window         *durationWindow
 	spanFilter     *spanFilter
+	operation      *operationFilter
 	during         *userFilter
 	collectSpans   bool
 	countUsers     bool
@@ -35,6 +36,7 @@ func (o loadOpts) parseOpts() parseOpts {
 		warnLargeCount:    o.warnLargeCount,
 		collectSpans:      o.collectSpans,
 		spanFilter:        o.spanFilter,
+		operation:         o.operation,
 		errOut:            o.errOut,
 	}
 }
@@ -197,8 +199,9 @@ type profileRequest struct {
 	event        string          // "" picks cpu, or the dominant event without cpu
 	window       *durationWindow // nil = full recording
 	spanFilter   *spanFilter
+	operation    *operationFilter
 	during       *userFilter
-	scope        string // the flags behind window, spanFilter and during, for messages
+	scope        string // the active selection flags for messages
 	requireJFR   string // error to return for any other format, "" accepts all
 	overlays     []string
 	collectSpans bool
@@ -224,9 +227,10 @@ func loadProfile(ioStreams appIO, req profileRequest) (*loadedProfile, error) {
 	rec, err := loadRecording(req.path, ioStreams.in, loadOpts{
 		requireJFR:     req.requireJFR,
 		events:         eventsToParse(req.event),
-		collectTimed:   req.needTimed || req.collectSpans || req.window != nil || req.spanFilter != nil || req.during != nil,
+		collectTimed:   req.needTimed || req.collectSpans || req.window != nil,
 		window:         req.window,
 		spanFilter:     req.spanFilter,
+		operation:      req.operation,
 		collectSpans:   req.collectSpans,
 		during:         req.during,
 		countUsers:     req.countUsers,
@@ -241,7 +245,7 @@ func loadProfile(ioStreams appIO, req profileRequest) (*loadedProfile, error) {
 		return nil, err
 	}
 
-	if req.spanFilter != nil && !rec.parsed.spanEventSeen {
+	if req.spanFilter != nil && !req.collectSpans && !rec.parsed.spanEventSeen {
 		fmt.Fprintln(ioStreams.err, "warning: recording has no profiler.Span events (needs async-profiler 4.5+ and an instrumented application); result will be empty")
 	}
 

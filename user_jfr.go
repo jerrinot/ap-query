@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	"slices"
 
 	"github.com/grafana/jfr-parser/parser"
 )
@@ -15,16 +16,20 @@ type userEvent struct {
 }
 
 type userCollector struct {
-	counts  map[string]int
-	events  []userEvent
-	types   map[string]bool
-	collect bool
-	during  *userIntervals
+	counts     map[string]int
+	events     []userEvent
+	types      map[string]bool
+	collect    bool
+	during     *userIntervals
+	operations *operationIndex
 }
 
 func newUserCollector(opts parseOpts) userCollector {
 	var d userCollector
-	if opts.countUsers || opts.collectUsers || len(opts.userTypes) > 0 || opts.during != nil {
+	if opts.operation != nil {
+		d.operations = newOperationIndex(*opts.operation)
+	}
+	if opts.countUsers || opts.collectUsers || len(opts.userTypes) > 0 || opts.during != nil || d.operations != nil {
 		d.counts = make(map[string]int)
 		d.collect = opts.collectUsers
 		if len(opts.userTypes) > 0 {
@@ -50,9 +55,10 @@ func (c *userCollector) add(p *parser.Parser, origin int64) error {
 	}
 	name := p.UserEventTypes.UserEventType[i].Name
 	c.counts[name]++
+	completion := c.operations != nil && c.operations.name == name
 	retain := c.types[name] || c.types == nil && c.collect
 	during := c.during != nil && c.during.filter.name == name
-	if !retain && !during {
+	if !retain && !during && !completion {
 		return nil
 	}
 	h := p.ChunkHeader()
@@ -61,6 +67,9 @@ func (c *userCollector) add(p *parser.Parser, origin int64) error {
 		tid:         uint64(record.EventThread),
 		name:        name,
 		data:        record.Data,
+	}
+	if completion && !c.operations.add(e) {
+		retain = false
 	}
 	if during {
 		c.during.add(e)
@@ -73,4 +82,15 @@ func (c *userCollector) add(p *parser.Parser, origin int64) error {
 		c.events = append(c.events, e)
 	}
 	return nil
+}
+
+// Completions can fire after the last task closed. Explicit span filters
+// still require a matching interval on the emitting thread.
+func (c *userCollector) filterBySpans(index *spanIndex, requireSpan bool) {
+	c.events = slices.DeleteFunc(c.events, func(e userEvent) bool {
+		if !requireSpan && c.operations != nil && e.name == c.operations.name {
+			return false
+		}
+		return !index.contains(e.tid, e.offsetNanos)
+	})
 }

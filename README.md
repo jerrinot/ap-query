@@ -56,7 +56,7 @@ explicitly to use `ap-query`.
 The format is detected from the content. File names don't matter and any input may be gzipped.
 
 - JFR: all commands and flags
-- pprof: no `timeline`, `--from`/`--to`, `--span` or `--during`, which need per-sample timestamps
+- pprof: no `timeline`, `--from`/`--to`, `--span`, `--operation` or `--during`, which need per-sample timestamps
 - collapsed-stack text: one `frame;frame count` per line, no event types
 - `-`: read pprof or collapsed text from stdin
 
@@ -91,6 +91,51 @@ and selects samples on the same thread. See `ap-query script --help` for
 The fixtures in `testdata/user-events*.jfr` include a recording with no
 stack samples. Regenerate just these fixtures with JDK 22+ and async-profiler
 4.5+ using `./testdata/gen/generate.sh /path/to/libasyncProfiler.so user-events`.
+
+### Slow QuestDB queries and WAL batches
+
+With QuestDB task spans and completion events in the same JFR, use
+`--operation` to follow work across threads. For example, find the methods
+running on behalf of queries that took at least 100 ms, then inspect the
+workers and memory mappings for slow WAL batches.
+
+```sh
+ap-query hot profile.jfr -e cpu --operation questdb.query --operation-min 100ms
+ap-query spans profile.jfr --operation questdb.query --operation-min 100ms
+ap-query threads profile.jfr --operation questdb.wal.txn --operation-min 50ms
+ap-query user-events profile.jfr --type questdb.mmap --operation questdb.wal.txn --operation-min 50ms --span '.*:copy'
+```
+
+| Completion type | Duration field | Task tags |
+|---|---|---|
+| `questdb.query` | `elapsed_ns`, including client wait | `q:<id>:reduce` |
+| `questdb.wal.txn` | `dur_ns` | `wal:<table_id>:<seq_from>:<phase>`, with `:retryN` before the phase on replay |
+
+The minimum is inclusive. Omit `--operation-min` to include all valid completions
+of that type. Both flags require a value when present. The CLI reads completions
+across the whole recording, even outside `--from`, `--to` or `--thread`. Those
+flags still limit the output.
+
+The CLI matches tasks by query ID or by WAL table ID, first transaction
+and retry attempt. A delay in recording the completion event doesn't
+exclude earlier tasks.
+
+- `--span` matches a whole tag. `--span-min` tests each task separately.
+  A 300 ms query can have only 2 ms tasks. Use `--operation-min 100ms` to find it.
+- `--during` intersects the selection on the emitting thread. Adding
+  `--during questdb.wal.txn` can exclude every helper.
+- `user-events` and timeline overlays include selected completions and events
+  emitted inside their tasks. Adding a span filter requires a matching span
+  at emission, which can exclude the completion itself.
+- Stderr reports how many selected operations have task spans before other
+  filters. A serial query can have none. If an operation began before capture,
+  the CLI warns and keeps the tasks it can see. Sample totals may be incomplete.
+- The CLI warns and skips tasks without a completion and completions with
+  missing or invalid IDs or durations. Inspect raw tasks with
+  `--span 'q:.*:reduce'` or `--span 'wal:.*'` alone.
+
+Regenerate the two-chunk recording with
+`./testdata/gen/generate.sh /path/to/libasyncProfiler.so operations` (JDK 22+, async-profiler 4.5+).
 
 ### `init` Options
 

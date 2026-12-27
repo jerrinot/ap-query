@@ -25,7 +25,7 @@ func (p *starlarkProfile) userSource(method, name string, errOut io.Writer) (*pa
 }
 
 func (p *starlarkProfile) includesUserEvent(e userEvent) bool {
-	return e.inScope(p.scopeOrigin(), p.scopeEnd(-1), p.userThread, nil)
+	return e.inScope(p.scopeOrigin(), p.scopeEnd(-1), p.userThread)
 }
 
 func (p *starlarkProfile) methodUserEvents(thread *starlark.Thread, b *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
