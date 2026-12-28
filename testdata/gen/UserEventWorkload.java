@@ -81,6 +81,10 @@ public class UserEventWorkload {
                 List.of("table=trades table_id=7 txn=1 seq_txn=1")
         );
         record(type("questdb.wal.txn"), "table_id=7 seq_from=2 seq_to=2 dur_ns=1000");
+        // A fast join borrows both readers without mapping or sampling its setup.
+        record(reader, "id=5 " + trades);
+        record(reader, "id=5 " + other);
+        record(query, "id=5 elapsed_ns=1000 client_wait_ns=0 outcome=ok");
         for (int id = snapshots.size() - 1; id >= 0; id--) {
             long start = Span.start();
             record(mmap, id == 0 ? "tag=MMAP_TABLE_READER old_refs=4" : "tag=MMAP_TABLE_READER");

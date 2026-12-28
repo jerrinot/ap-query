@@ -1,6 +1,7 @@
 package main
 
 import (
+	"slices"
 	"testing"
 	"time"
 )
@@ -29,6 +30,41 @@ func TestUserEventDecoder(t *testing.T) {
 	counts, err := parseJFRData(userFixture, nil, parseOpts{countUsers: true})
 	if err != nil || len(counts.userEvents) != 0 || counts.userCounts["demo.write"] != 3 {
 		t.Fatalf("counts: %+v %v", counts, err)
+	}
+}
+
+func TestReaderSelectionByQueryID(t *testing.T) {
+	t.Parallel()
+	c := newUserCollector(parseOpts{collectUsers: true, operation: &operationFilter{name: queryOperation, minNanos: 10}})
+	c.operations.add(userEvent{offsetNanos: 30, data: "id=0 elapsed_ns=10"})
+	c.operations.add(userEvent{offsetNanos: 30, data: "id=1 elapsed_ns=9"})
+	reader := userEvent{name: queryReader, data: "table=t id=0", tid: 1, offsetNanos: 20}
+	c.events = []userEvent{
+		reader,
+		{name: queryReader, data: "id=1"},
+		{name: queryReader, data: "id=2"},
+		{name: queryReader, data: "table=t"},
+		{name: queryReader, data: "id=bad"},
+		{name: "questdb.mmap", data: "id=0"},
+	}
+	c.filterBySpans(newSpanIndex(nil, nil), false)
+	if !slices.Equal(c.events, []userEvent{reader}) {
+		t.Fatalf("selected readers: %+v", c.events)
+	}
+}
+
+func TestReaderOverlayDropsPayloadAfterSelection(t *testing.T) {
+	t.Parallel()
+	// Only query 0 took at least 4.5 ms. It opened two tables.
+	p, err := parseJFRData("testdata/joins.jfr", nil, parseOpts{
+		operation: &operationFilter{name: queryOperation, minNanos: 4_500_000},
+		userTypes: []string{queryReader},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(p.userEvents) != 2 || p.userEvents[0].data != "" || p.userEvents[1].data != "" {
+		t.Fatalf("unexpected overlay events: %+v", p.userEvents)
 	}
 }
 

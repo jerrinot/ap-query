@@ -180,7 +180,9 @@ The recording omits SQL text. A table filter can include several statements.
   or to limit related events with `--context`.
 - Each window percentile uses only queries with a recorded value for that
   metric. A suffix like `(n=7)` means only seven queries reported that metric.
-  A fault p99 can cover very few queries. Never add phase percentiles.
+  Fast setups often leave no span, so `open.p99` can skew high and even exceed
+  `elapsed.p99`. Use `elapsed.p99` to compare query latency. A fault p99 can
+  cover very few queries. Never add phase percentiles.
 - `--from` (inclusive) and `--to` (exclusive) select completions. All recorded
   work for those queries still counts. With at least two matches, elapsed p50,
   p95 and p99 use nearest ranks before `--top`. Omit `--min` for baseline comparisons.
@@ -188,16 +190,18 @@ The recording omits SQL text. A table filter can include several statements.
   before rounding. Lists, comparisons and `--context` show two decimal places
   for microseconds, milliseconds and seconds.
   `OPEN`, `FIRST` and `REDUCE` sum recorded phase spans. Reducers can overlap.
-- `MINOR` and `MAJOR` sum Linux page faults in those spans. A dash means missing
+- `MINOR` and `MAJOR` sum Linux page faults during `FIRST` and `REDUCE`.
+  Older recordings can also include `OPEN` faults. A dash means missing
   data. QuestDB skips zero-fault intervals. Many minor faults can indicate
   new mappings of cached data. Major faults can involve storage I/O.
   On `questdb.page_faults`, `user_us` and `sys_us` give user and kernel CPU
   time for the whole interval reporting faults. Avoid attributing it all to faults.
 - Only completed queries count. Check warnings for partial captures and
   missing completions. Inspect raw spans with `--span` if an ID is absent.
-- `READERS` lists table versions opened by the query. In `queries`, all `--where`
+- Check `READERS` even if `OPEN` is missing. A reader snapshot carries the
+  query ID and can appear without a setup span. In `queries`, all `--where`
   terms must match one `questdb.reader` event. Only matching readers appear.
-  Timings and fault counts still cover the whole query.
+  Query totals still include all recorded work.
 - Compare reads with the same `table_id` and `txn`. Check their spans for
   large memory mappings and slow unmaps, including those on another worker.
   `old_refs` on `questdb.mmap` shows how many users held the old mapping
@@ -232,9 +236,11 @@ workers, use the same selection on `hot`, `tree`, `threads`, `spans`, `timeline`
 - If an operation began before recording started, only part of its work is visible.
   Check stderr for how many selected operations have task spans before interpreting empty output.
   A serial query may have no task spans. Samples cover only instrumented phases.
-- `user-events` and timeline overlays include the selected completions themselves and
-  events emitted within their tasks. Adding `--span` or `--span-min` requires a matching
-  interval at emission. A query usually completes after its last reduction.
+- `user-events` and timeline overlays include selected completions and events
+  emitted inside their tasks. With `--operation questdb.query` they also match
+  `questdb.reader` by query ID, even without a setup span. Adding `--span` or
+  `--span-min` requires a matching span at emission and can exclude both readers
+  and completions.
 - `--during questdb.wal.txn` restricts samples to the emitting thread's intervals and can
   drop helpers. Use `--operation questdb.wal.txn` alone to follow the whole batch.
 - If warnings mention missing or invalid completions, check raw tasks with

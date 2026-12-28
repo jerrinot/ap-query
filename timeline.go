@@ -52,6 +52,10 @@ func newTimelineCmd(ioStreams appIO) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "timeline <file>",
 		Short: "Sample distribution over time (JFR only)",
+		Long: `Show samples and optional user event counts over time (JFR only).
+With --operation questdb.query, a questdb.reader overlay matches by query ID
+even without a setup span. --span and --span-min still require a matching
+task at emission.`,
 		Example: strings.Join([]string{
 			"  ap-query timeline profile.jfr --buckets 20",
 			"  ap-query timeline profile.jfr --method HashMap.get --pct",

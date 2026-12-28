@@ -90,6 +90,7 @@ func TestQueriesHelpAndSkill(t *testing.T) {
 	for _, pattern := range []string{
 		`queries .* --id \d+ --context`, `queries .* --id \d+ --vs-id \d+`,
 		`queries .* --vs-from \S+ --vs-to \S+`, `old_refs`, `source=ambiguous`, `\(n=\d+\)`,
+		`open\.p99`, `elapsed\.p99`,
 	} {
 		re := regexp.MustCompile(pattern)
 		if !re.MatchString(help) || !re.MatchString(skillTemplate) {

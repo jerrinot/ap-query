@@ -30,8 +30,10 @@ func newUserEventsCmd(ioStreams appIO) *cobra.Command {
 		Long: `Summarize profiler.UserEvent records by type or by a key=value field.
 Durations use nonnegative dur_ns values. Filters select events at their
 emission time. --operation includes selected completions and events inside
-their tasks. --span and --span-min require a matching open task. --list prints
-recording offsets in time order unless --sort specifies a payload field.
+their tasks. For questdb.query it also matches questdb.reader by query ID
+even without a setup span. --span and --span-min still require a matching
+task at emission. --list prints recording offsets in time order unless
+--sort specifies a payload field.
 --sort compares decimal values exactly, then text, then missing fields.
 --group-by prints <missing> for absent keys and quotes ambiguous labels
 such as "" for an empty value and "<missing>" for the literal string.`,

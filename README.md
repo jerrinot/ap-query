@@ -148,21 +148,25 @@ both sides and compute DELTA as right minus left before rounding.
 
 - `--from` includes the given offset. `--to` excludes it. The window selects
   query completions and keeps all recorded work for those queries.
-  Compare quiet and busy periods without `--min` to see the full distribution.
+  Omit `--min` to compare elapsed time across all matching queries.
 - `ELAPSED` includes `WAIT` for the client. `--min` includes the stated duration
   and compares nanoseconds before rounding. Lists, comparisons and `--context`
   show two decimal places for microseconds, milliseconds and seconds.
 - `OPEN`, `FIRST` and `REDUCE` sum recorded span durations by phase across
-  workers. Parallel tasks can overlap. Use elapsed time for latency.
-- `MINOR` and `MAJOR` sum Linux page faults in those spans. A minor fault can
+  workers. Parallel tasks can overlap. Fast setups often leave no span,
+  so `open.p99` can skew high and even exceed `elapsed.p99`. Use
+  `elapsed.p99` to compare query latency.
+- `MINOR` and `MAJOR` sum Linux page faults during first fetch and reduction
+  tasks. Older recordings can also include setup faults. A minor fault can
   install a page already in memory. A major fault can require storage I/O.
   A dash means no recorded value. QuestDB skips zero-fault intervals.
   On each `questdb.page_faults` event, `user_us` and `sys_us` measure the
   thread's user and kernel CPU time across the entire span interval.
   They include work unrelated to fault handling.
-- `READERS` lists the table versions the query opened. Each `--where` condition
-  matches a field of the same `questdb.reader` event. Only matching readers
-  appear, while timings and counts still cover the whole query.
+- `READERS` lists table versions even if `OPEN` is missing. QuestDB can skip
+  the setup span when it contains only reader snapshots and no samples.
+  All `--where` terms must match the same `questdb.reader` event. Only
+  matching readers appear. Query totals still include all recorded work.
 
 Only completed queries count. If the CLI warns about missing completions,
 look at raw spans for the affected ID. A capture that starts mid-query can
@@ -252,8 +256,10 @@ Older recordings can have only `reduce` spans.
 - `--during` intersects the selection on the emitting thread. Adding
   `--during questdb.wal.txn` can exclude every helper.
 - `user-events` and timeline overlays include selected completions and events
-  emitted inside their tasks. Adding a span filter requires a matching span
-  at emission, which can exclude the completion itself.
+  emitted inside their tasks. With `--operation questdb.query` they also match
+  `questdb.reader` by query ID, even without a setup span. Adding `--span` or
+  `--span-min` requires a matching span at emission, which can exclude readers
+  and completions.
 - Stderr reports how many selected operations have task spans before other
   filters. A serial query can have none. If an operation began before capture,
   the CLI warns and keeps the tasks it can see. Sample totals may be incomplete.

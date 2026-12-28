@@ -2,7 +2,6 @@ package main
 
 import (
 	"fmt"
-	"slices"
 
 	"github.com/grafana/jfr-parser/parser"
 )
@@ -46,8 +45,12 @@ func newUserCollector(opts parseOpts) userCollector {
 	return d
 }
 
+func (c *userCollector) matchReaderByID(name string) bool {
+	return name == queryReader && c.operations != nil && c.operations.name == queryOperation
+}
+
 // Resolve type and thread references while the parser still holds this
-// chunk's constant pools. Counts and timeline overlays need no payloads.
+// chunk's constant pools.
 func (c *userCollector) add(p *parser.Parser, origin int64) error {
 	record := p.UserEvent
 	i, ok := p.UserEventTypes.IDMap[record.Type]
@@ -80,7 +83,8 @@ func (c *userCollector) add(p *parser.Parser, origin int64) error {
 		c.during.add(e)
 	}
 	if retain {
-		if !c.collect {
+		// A later chunk can contain the completion for a reader overlay.
+		if !c.collect && !c.matchReaderByID(name) {
 			e.data = ""
 		}
 		e.thread = resolveThread(p, record.EventThread)
@@ -89,13 +93,27 @@ func (c *userCollector) add(p *parser.Parser, origin int64) error {
 	return nil
 }
 
-// Completions can fire after the last task closed. Explicit span filters
-// still require a matching interval on the emitting thread.
+// Completions can follow the last task and reader snapshots can lack a
+// setup span. Explicit span filters still require a task at emission.
 func (c *userCollector) filterBySpans(index *spanIndex, requireSpan bool) {
-	c.events = slices.DeleteFunc(c.events, func(e userEvent) bool {
-		if !requireSpan && c.operations != nil && e.name == c.operations.name {
-			return false
+	out := c.events[:0]
+	for _, e := range c.events {
+		byID := c.operations != nil && e.name == c.operations.name
+		if c.matchReaderByID(e.name) {
+			id := operationID{id: queryNumber(e, "id")}
+			if !c.operations.ids[id].selected {
+				continue
+			}
+			byID = true
+			if !c.collect {
+				e.data = ""
+			}
 		}
-		return !index.contains(e.tid, e.offsetNanos)
-	})
+		if (requireSpan || !byID) && !index.contains(e.tid, e.offsetNanos) {
+			continue
+		}
+		out = append(out, e)
+	}
+	clear(c.events[len(out):])
+	c.events = out
 }

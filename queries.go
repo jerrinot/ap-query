@@ -39,7 +39,9 @@ func newQueriesCmd(streams appIO) *cobra.Command {
 		Short: "Find slow QuestDB queries, inspect one ID or compare IDs and time windows",
 		Long: `List completed QuestDB queries, longest first. ELAPSED includes client WAIT.
 OPEN, FIRST and REDUCE sum recorded work in cursor setup, first fetch and
-parallel tasks. Tasks can overlap. MINOR and MAJOR count Linux page faults.
+parallel tasks. Tasks can overlap. A reader snapshot can appear without OPEN.
+MINOR and MAJOR sum Linux page faults during FIRST and REDUCE.
+Older recordings can also include OPEN faults.
 A dash means missing data. QuestDB omits fault events when both counts are zero.
 
 --id 321 --context shows the phase starts, workers and top methods by self
@@ -57,14 +59,15 @@ Specify each ID and window bound at most once.
 --from/--to select completions in [from, to), keeping earlier work. Add
 --vs-from or --vs-to for a second window. DELTA is right minus left.
 Percentiles use nearest ranks on recorded values before --top. A suffix
-like (n=7) means only seven queries reported that metric. Omit --min for
-the full distribution.
+like (n=7) means only seven queries reported that metric. Fast setups often
+leave no span, so open.p99 can skew high and even exceed elapsed.p99.
+Omit --min to compare elapsed time across all matching queries.
 
 --min compares exact durations before rounding. All query views show two
 decimal places for microseconds, milliseconds and seconds.
 
 Filters apply to both sides. All --where terms must match one questdb.reader.
-Only matching readers appear. Timings and faults cover the whole query.`,
+Only matching readers appear. Query totals still include all recorded work.`,
 		Example: `  ap-query queries profile.jfr --min 100ms --top 5
   ap-query queries profile.jfr --id 321 --context
   ap-query queries profile.jfr --id 321 --vs-id 318

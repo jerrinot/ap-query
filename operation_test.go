@@ -59,6 +59,7 @@ func TestOperationCLI(t *testing.T) {
 	}{
 		{"cursor open", "spans", []string{"--operation", "questdb.query", "--span", ".*:open", "--list"}, "q:0:open", "q:0:first"},
 		{"first fetch", "spans", []string{"--operation", "questdb.query", "--span", ".*:first"}, "q:0:first", "q:0:reduce"},
+		{"reader before completion chunk", "user-events", []string{"--operation", "questdb.query", "--operation-min", "1s", "--type", "questdb.reader", "--to", "2s", "--list"}, "id=0 table=trades", "id=10 "},
 		{"first fetch faults", "user-events", []string{"--operation", "questdb.query", "--span", ".*:first", "--type", "questdb.page_faults", "--list"}, "span=q:0:first minor=101 major=0 user_us=8000 sys_us=11000", "reduce"},
 		{"shared mapping", "user-events", []string{"--operation", "questdb.query", "--where", "old_refs=2", "--list"}, "old_addr=0x1000 old_len=2048 old_refs=2", "len=8192"},
 		{"slow spans", "spans", []string{"--operation", "questdb.query", "--operation-min", "100ms"}, "q:0:reduce", "q:10:reduce"},
@@ -80,6 +81,33 @@ func TestOperationCLI(t *testing.T) {
 				t.Fatalf("%v: exit %d, stdout %q, stderr %q", args, code, out, errOut)
 			}
 		})
+	}
+}
+
+func TestOperationReadersWithoutSpans(t *testing.T) {
+	t.Parallel()
+	// Query 5 took 1 us and opened two tables without a recorded task.
+	for _, tc := range []struct {
+		flags, want string
+	}{
+		{"--operation-min 1us", "questdb.reader 2 - - -"},
+		{"--operation-min 1001ns", "No user events match."},
+		{"--span q:.*", "No user events match."},
+		{"--span-min 0s", "No user events match."},
+		{"--thread helper", "No user events match."},
+		{"--to 0s", "No user events match."},
+	} {
+		args := []string{"user-events", "testdata/joins.jfr", "--operation", "questdb.query", "--type", "questdb.reader", "--where", "id=5"}
+		code, out, errOut := runCLIForTest(t, append(args, strings.Fields(tc.flags)...), nil)
+		if code != 0 || !strings.HasSuffix(strings.Join(strings.Fields(out), " "), tc.want) {
+			t.Errorf("%s: exit %d, stdout %q, stderr %q", tc.flags, code, out, errOut)
+		}
+	}
+	// Five other queries contribute eight readers inside setup spans.
+	args := []string{"timeline", "testdata/joins.jfr", "--operation", "questdb.query", "--overlay", "questdb.reader", "--overlay", "questdb.query", "--buckets", "1"}
+	code, out, errOut := runCLIForTest(t, args, nil)
+	if code != 0 || !strings.HasSuffix(strings.Join(strings.Fields(out), " "), " 10 6") {
+		t.Fatalf("timeline: exit %d, stdout %q, stderr %q", code, out, errOut)
 	}
 }
 
