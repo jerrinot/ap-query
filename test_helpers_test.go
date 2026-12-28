@@ -34,6 +34,22 @@ func openInput(path, eventType string) (*stackFile, bool, error) {
 	return rec.sampleSet(eventType).stacks(), rec.hasMetadata(), nil
 }
 
+// parseJFRData reads and parses the JFR recording at path.
+func parseJFRData(path string, stackEvents map[string]struct{}, opts parseOpts) (*parsedProfile, error) {
+	buf, err := readInput(path, nil)
+	if err != nil {
+		return nil, err
+	}
+	if !isJFR(buf) {
+		return nil, errNotJFR(path)
+	}
+	p, err := parseJFR(buf, stackEvents, opts)
+	if err == nil {
+		p.jfrData = buf
+	}
+	return p, err
+}
+
 func parsePprofData(path string, events map[string]struct{}) (*parsedProfile, error) {
 	rec, err := loadRecording(path, nil, loadOpts{events: events})
 	if err != nil {

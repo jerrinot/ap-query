@@ -10,6 +10,7 @@ import (
 
 // loadOpts says what to read from a recording.
 type loadOpts struct {
+	keepJFR        bool                // scripts can request new views of the same recording
 	requireJFR     string              // error to return for any other format, "" accepts all
 	events         map[string]struct{} // nil = metadata/counts only
 	collectTimed   bool
@@ -59,7 +60,11 @@ func loadRecording(path string, in io.Reader, opts loadOpts) (*recording, error)
 	if err != nil {
 		return nil, err
 	}
-	return parseInput(path, data, opts)
+	rec, err := parseInput(path, data, opts)
+	if err == nil && opts.keepJFR && rec.format == formatJFR {
+		rec.parsed.jfrData = data
+	}
+	return rec, err
 }
 
 func (r *recording) hasMetadata() bool { return r.parsed != nil }
@@ -195,6 +200,7 @@ func (s *sampleSet) hideFrames(re *regexp.Regexp) *sampleSet {
 
 // profileRequest describes which samples of a recording to load.
 type profileRequest struct {
+	keepJFR      bool
 	path         string
 	event        string          // "" picks cpu, or the dominant event without cpu
 	window       *durationWindow // nil = full recording
@@ -225,6 +231,7 @@ type loadedProfile struct {
 func loadProfile(ioStreams appIO, req profileRequest) (*loadedProfile, error) {
 	ioStreams = ioStreams.withDefaults()
 	rec, err := loadRecording(req.path, ioStreams.in, loadOpts{
+		keepJFR:        req.keepJFR,
 		requireJFR:     req.requireJFR,
 		events:         eventsToParse(req.event),
 		collectTimed:   req.needTimed || req.collectSpans || req.window != nil,
@@ -245,7 +252,7 @@ func loadProfile(ioStreams appIO, req profileRequest) (*loadedProfile, error) {
 		return nil, err
 	}
 
-	if req.spanFilter != nil && !req.collectSpans && !rec.parsed.spanEventSeen {
+	if req.spanFilter != nil && !req.collectSpans && rec.parsed.spanCount == 0 {
 		fmt.Fprintln(ioStreams.err, "warning: recording has no profiler.Span events (needs async-profiler 4.5+ and an instrumented application); result will be empty")
 	}
 

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"fmt"
 	"io"
 	"math"
@@ -58,7 +59,9 @@ func (a attrSpec[T]) hash() (uint32, error) {
 
 type starlarkProfile struct {
 	starlarkBase
-	userThread  string // open(thread=...) also applies to records without a stack
+	records     *scriptRecords // recording-wide, shared by time slices and filters
+	spanFilters []*spanIndex   // restrict user events as well as samples
+	userThread  string         // open(thread=...) also applies to records without a stack
 	samples     *sampleSet
 	parsed      *parsedProfile
 	timedParsed *parsedProfile // lazy re-parse with timestamps
@@ -79,11 +82,16 @@ func newStarlarkProfile(sf *stackFile, parsed *parsedProfile, event, path string
 }
 
 func newStarlarkProfileFromSamples(samples *sampleSet, parsed *parsedProfile, event, path string) *starlarkProfile {
+	var records *scriptRecords
 	var events []string
 	if parsed != nil {
 		events = sortedEventNames(parsed.eventCounts)
+		if parsed.jfrData != nil {
+			records = &scriptRecords{data: parsed.jfrData}
+		}
 	}
 	return &starlarkProfile{
+		records: records,
 		samples: samples,
 		parsed:  parsed,
 		event:   event,
@@ -96,30 +104,15 @@ func (p *starlarkProfile) stacks() *stackFile {
 	return p.samples.stacks()
 }
 
-func cloneTimeScope(scope *timeScope) *timeScope {
-	if scope == nil {
-		return nil
-	}
-	cloned := *scope
-	return &cloned
-}
-
 func (p *starlarkProfile) cloneChild(samples *sampleSet, parsed *parsedProfile) *starlarkProfile {
-	child := newStarlarkProfileFromSamples(samples, parsed, p.event, p.path)
-	child.userThread = p.userThread
-	child.timedParsed = p.timedParsed
-	child.scope = cloneTimeScope(p.scope)
-	return child
+	child := *p
+	child.samples, child.parsed, child.stackList = samples, parsed, nil
+	return &child
 }
 
 func (p *starlarkProfile) cloneScopedChild(samples *sampleSet, parsed *parsedProfile, originNanos, spanNanos int64) *starlarkProfile {
-	child := newStarlarkProfileFromSamples(samples, parsed, p.event, p.path)
-	child.userThread = p.userThread
-	child.timedParsed = p.timedParsed
-	child.scope = &timeScope{
-		originNanos: originNanos,
-		spanNanos:   spanNanos,
-	}
+	child := p.cloneChild(samples, parsed)
+	child.setScope(originNanos, spanNanos)
 	return child
 }
 
@@ -189,6 +182,9 @@ var profileAttrs = newAttrSpec("Profile", map[string]func(*starlarkProfile) star
 	"filter":      func(p *starlarkProfile) starlark.Value { return starlark.NewBuiltin("filter", p.methodFilter) },
 	"group_by":    func(p *starlarkProfile) starlark.Value { return starlark.NewBuiltin("group_by", p.methodGroupBy) },
 	"user_events": func(p *starlarkProfile) starlark.Value { return starlark.NewBuiltin("user_events", p.methodUserEvents) },
+	"queries":     func(p *starlarkProfile) starlark.Value { return starlark.NewBuiltin("queries", p.methodQueries) },
+	"spans":       func(p *starlarkProfile) starlark.Value { return starlark.NewBuiltin("spans", p.methodSpans) },
+	"span":        func(p *starlarkProfile) starlark.Value { return starlark.NewBuiltin("span", p.methodSpan) },
 	"during":      func(p *starlarkProfile) starlark.Value { return starlark.NewBuiltin("during", p.methodDuring) },
 	"timeline":    func(p *starlarkProfile) starlark.Value { return starlark.NewBuiltin("timeline", p.methodTimeline) },
 	"split":       func(p *starlarkProfile) starlark.Value { return starlark.NewBuiltin("split", p.methodSplit) },
@@ -361,28 +357,42 @@ func (p *starlarkProfile) methodGroupBy(thread *starlark.Thread, b *starlark.Bui
 	return dict, nil
 }
 
-func (p *starlarkProfile) ensureTimedParsed(withUsers bool, errOut io.Writer) (*parsedProfile, error) {
+func (p *starlarkProfile) ensureTimedParsed(errOut io.Writer) (*parsedProfile, error) {
 	if p.timedParsed == nil && p.parsed != nil && p.parsed.timedEvents != nil {
 		p.timedParsed = p.parsed
 	}
 	if p.timedParsed == nil {
-		if p.parsed == nil || !p.parsed.jfr {
+		if p.records == nil {
 			return nil, nil // no timestamps to read
 		}
-		parsed, err := parseJFRData(p.path, allEventTypes(), parseOpts{collectTimestamps: true, collectUsers: withUsers, errOut: errOut})
+		parsed, err := parseJFR(p.records.data, singleEventType(p.event), parseOpts{collectTimestamps: true, errOut: errOut})
 		if err != nil {
 			return nil, err
 		}
 		p.timedParsed = parsed
-	} else if withUsers && p.timedParsed.userCounts == nil {
-		// A window, split, or earlier timeline already loaded the samples.
-		users, err := parseJFRData(p.path, nil, parseOpts{collectUsers: true, errOut: errOut})
+	}
+	return p.timedParsed, nil
+}
+
+// span and during can discard samples outside their intervals before
+// resolving stacks. Preserve any earlier stack, thread or time selection.
+func (p *starlarkProfile) selectIntervals(index *spanIndex, errOut io.Writer) (*starlarkProfile, error) {
+	parsed := cmp.Or(p.timedParsed, p.parsed)
+	var events []timedEvent
+	switch {
+	case p.samples.hasTimed:
+		events = index.filterTimed(p.samples.timed)
+	case parsed.timedEvents != nil || p.records == nil:
+		events = matchTimedToStacks(index.filterTimed(parsed.timedEvents[p.event]), p.stacks())
+	default:
+		selected, err := parseJFR(p.records.data, singleEventType(p.event), parseOpts{sampleSpans: index, errOut: errOut})
 		if err != nil {
 			return nil, err
 		}
-		p.timedParsed.userCounts, p.timedParsed.userEvents = users.userCounts, users.userEvents
+		parsed = selected
+		events = p.resolveTimedEvents(parsed)
 	}
-	return p.timedParsed, nil
+	return p.cloneChild(newTimedSamples(events), parsed), nil
 }
 
 // resolveTimedEvents returns the timed events for this profile. When samples
@@ -474,8 +484,8 @@ func (p *starlarkProfile) methodTimeline(thread *starlark.Thread, b *starlark.Bu
 		}
 	}
 
-	// With no stacks, emission points alone can still populate the timeline.
-	timed, err := p.ensureTimedParsed(p.samples.totalSamples() == 0, scriptIO(thread).err)
+	errOut := scriptIO(thread).err
+	timed, err := p.ensureTimedParsed(errOut)
 	if err != nil {
 		return nil, fmt.Errorf("timeline: %w", err)
 	}
@@ -484,8 +494,14 @@ func (p *starlarkProfile) methodTimeline(thread *starlark.Thread, b *starlark.Bu
 	}
 
 	events := p.resolveTimedEvents(timed)
-	if len(events) == 0 && !slices.ContainsFunc(timed.userEvents, p.includesUserEvent) {
-		return starlark.NewList(nil), nil
+	if len(events) == 0 {
+		hasRecords, err := p.hasTimelineRecords(errOut)
+		if err != nil {
+			return nil, fmt.Errorf("timeline: %w", err)
+		}
+		if !hasRecords {
+			return starlark.NewList(nil), nil
+		}
 	}
 
 	fromNanos := int64(-1)
@@ -528,13 +544,31 @@ func (p *starlarkProfile) methodTimeline(thread *starlark.Thread, b *starlark.Bu
 	return starlark.NewList(elems), nil
 }
 
+// A bucket can contain spans or user events even when it has no samples.
+func (p *starlarkProfile) hasTimelineRecords(errOut io.Writer) (bool, error) {
+	if p.records != nil {
+		spans, err := p.spanSource("timeline", errOut)
+		if err != nil {
+			return false, err
+		}
+		if slices.ContainsFunc(spans, p.includesSpan) {
+			return true, nil
+		}
+	}
+	users, err := p.ensureUsers(errOut)
+	if err != nil {
+		return false, err
+	}
+	return users != nil && slices.ContainsFunc(users.userEvents, p.includesUserEvent), nil
+}
+
 func (p *starlarkProfile) methodSplit(thread *starlark.Thread, b *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
 	var timesList *starlark.List
 	if err := starlark.UnpackPositionalArgs(b.Name(), args, kwargs, 1, &timesList); err != nil {
 		return nil, err
 	}
 
-	timed, err := p.ensureTimedParsed(false, scriptIO(thread).err)
+	timed, err := p.ensureTimedParsed(scriptIO(thread).err)
 	if err != nil {
 		return nil, fmt.Errorf("split: %w", err)
 	}

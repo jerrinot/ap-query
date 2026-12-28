@@ -9,7 +9,7 @@ import (
 func newEventsCmd(ioStreams appIO) *cobra.Command {
 	return &cobra.Command{
 		Use:   "events <file>",
-		Short: "List event types in a JFR or pprof file",
+		Short: "List sample counts, spans and user events in a JFR or pprof file",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			return cmdEvents(ioStreams, args[0])
@@ -35,11 +35,14 @@ func cmdEvents(ioStreams appIO, path string) error {
 			total += e.samples
 		}
 		fmt.Fprintf(ioStreams.out, "%-10s %9d\n", "total", total)
-		if len(parsed.userCounts) > 0 {
+		if len(parsed.userCounts) > 0 || parsed.spanCount > 0 {
 			fmt.Fprintln(ioStreams.out)
 		}
-	} else if len(parsed.userCounts) == 0 {
+	} else if len(parsed.userCounts) == 0 && parsed.spanCount == 0 {
 		fmt.Fprintln(ioStreams.out, "no supported events found")
+	}
+	if parsed.spanCount > 0 {
+		fmt.Fprintf(ioStreams.out, "Spans: %d\n", parsed.spanCount)
 	}
 	if len(parsed.userCounts) > 0 {
 		fmt.Fprintf(ioStreams.out, "%-24s %9s\n", "USER EVENT", "COUNT")

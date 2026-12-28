@@ -41,7 +41,7 @@ func checkOperationCorrelation(t *testing.T, seed uint64) {
 	for i := range 6 {
 		// Each pair of WAL attempts shares a transaction sequence.
 		id := fmt.Sprint(i)
-		tag := "q:" + id + ":reduce"
+		tag := "q:" + id + ":" + []string{"open", "first", "reduce"}[i%3]
 		fields := []string{"id=" + id}
 		key := "elapsed_ns"
 		if name == "questdb.wal.txn" {

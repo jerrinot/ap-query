@@ -11,34 +11,6 @@ import (
 	"github.com/spf13/cobra"
 )
 
-type singleAssignStringValue struct {
-	name   string
-	value  *string
-	wasSet bool
-}
-
-func (s *singleAssignStringValue) String() string {
-	if s.value == nil {
-		return ""
-	}
-	return *s.value
-}
-
-func (s *singleAssignStringValue) Set(v string) error {
-	if s.wasSet {
-		return fmt.Errorf("%s must not be repeated", s.name)
-	}
-	s.wasSet = true
-	if s.value != nil {
-		*s.value = v
-	}
-	return nil
-}
-
-func (s *singleAssignStringValue) Type() string {
-	return "string"
-}
-
 type diffOpts struct {
 	event    string
 	thread   string
@@ -95,10 +67,10 @@ func newDiffCmd(ioStreams appIO) *cobra.Command {
 	cmd.Flags().Float64Var(&opts.minDelta, "min-delta", 0.5, "Hide entries below this % change")
 	countVar(cmd, &opts.top, "top", 0, "Limit output rows (default: unlimited)")
 	cmd.Flags().BoolVar(&opts.fqn, "fqn", false, "Show fully-qualified names")
-	cmd.Flags().Var(&singleAssignStringValue{name: "--from", value: &fromStr}, "from", "Start of first time window (single-file JFR diff only)")
-	cmd.Flags().Var(&singleAssignStringValue{name: "--to", value: &toStr}, "to", "End of first time window (single-file JFR diff only)")
-	cmd.Flags().Var(&singleAssignStringValue{name: "--vs-from", value: &vsFromStr}, "vs-from", "Start of second time window (single-file JFR diff only)")
-	cmd.Flags().Var(&singleAssignStringValue{name: "--vs-to", value: &vsToStr}, "vs-to", "End of second time window (single-file JFR diff only)")
+	windowBound(cmd, &fromStr, "from", "Start of first time window (single-file JFR diff only)")
+	windowBound(cmd, &toStr, "to", "End of first time window (single-file JFR diff only)")
+	windowBound(cmd, &vsFromStr, "vs-from", "Start of second time window (single-file JFR diff only)")
+	windowBound(cmd, &vsToStr, "vs-to", "End of second time window (single-file JFR diff only)")
 	return cmd
 }
 

@@ -215,7 +215,7 @@ func builtinOpen(th *starlark.Thread, b *starlark.Builtin, args starlark.Tuple, 
 	if err != nil {
 		return nil, fmt.Errorf("open: %w", err)
 	}
-	req := profileRequest{path: path, event: event}
+	req := profileRequest{path: path, event: event, keepJFR: true}
 	if window.specified {
 		req.window = &window
 		req.requireJFR = "start/end require a JFR file (pprof and collapsed text have no per-sample timestamps)"
@@ -236,9 +236,9 @@ func builtinOpen(th *starlark.Thread, b *starlark.Builtin, args starlark.Tuple, 
 		profile.setScope(from, max(to-from, 0))
 	}
 
-	if lp.rec.hasMetadata() && len(lp.rec.rawEventCounts()) == 0 {
-		// Without samples, a recording is only useful for its user events.
-		users, err := profile.ensureTimedParsed(true, ioStreams.err)
+	if lp.rec.hasMetadata() && len(lp.rec.rawEventCounts()) == 0 && lp.rec.parsed.spanCount == 0 {
+		// A JFR with neither samples nor spans can still have user events.
+		users, err := profile.ensureUsers(ioStreams.err)
 		if err != nil {
 			return nil, fmt.Errorf("open: %w", err)
 		}

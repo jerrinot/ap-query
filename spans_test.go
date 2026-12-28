@@ -305,6 +305,8 @@ func TestDurationWindowOverlaps(t *testing.T) {
 		{"no window", nil, 0, 1, true},
 		{"inside", closed, 120, 10, true},
 		{"covers the window", closed, 0, 1000, true},
+		{"empty window inside a span", &durationWindow{fromNanos: 100, toNanos: 100}, 50, 100, false},
+		{"unbounded", &durationWindow{fromNanos: -1, toNanos: -1}, 50, 100, true},
 		{"crosses the start", closed, 50, 51, true},
 		{"crosses the end", closed, 199, 50, true},
 		{"ends at the start", closed, 50, 50, false},
@@ -321,6 +323,23 @@ func TestDurationWindowOverlaps(t *testing.T) {
 	for _, tt := range tests {
 		if got := tt.window.overlaps(tt.start, tt.length); got != tt.want {
 			t.Errorf("%s: overlaps(%d, %d) = %v, want %v", tt.name, tt.start, tt.length, got, tt.want)
+		}
+	}
+}
+
+func TestEventsSpanCounts(t *testing.T) {
+	t.Parallel()
+	for _, test := range []struct {
+		file string
+		want string
+	}{
+		{"testdata/spans-only.jfr", "Spans: 40"},
+		{spansMultichunkFixture, "Spans: 17"},
+		{operationFixture, "Spans: 8"},
+	} {
+		code, out, errOut := runCLIForTest(t, []string{"events", test.file}, nil)
+		if code != 0 || !strings.Contains(out, test.want+"\n") || strings.Contains(out, "no supported events") {
+			t.Errorf("%s: exit %d, stdout %q, stderr %q", test.file, code, out, errOut)
 		}
 	}
 }

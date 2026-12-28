@@ -2,7 +2,7 @@
 name: jfr
 description: >
   Profiling: JFR, pprof, async-profiler, hot methods, flame graph, cpu/wall/alloc/lock,
-  performance regression, collapsed stacks.
+  performance regression, QuestDB query latency, spans, user events, collapsed stacks.
 allowed-tools: Bash, Read, Grep, Glob
 ---
 <!-- ap-query: asprof={{ASPROF_PATH}} -->
@@ -36,6 +36,11 @@ Use `{{ASPROF_PATH}}` to record profiles. Common invocations:
 - Lock contention: `{{ASPROF_PATH}} -d 30 -e lock -o jfr -f profile.jfr <pid>`
 
 ## Workflow
+
+For an unfamiliar recording, start with `{{AP_QUERY_PATH}} events profile.jfr`.
+It counts samples, spans and user events separately. If it lists
+`questdb.query` and the question is about latency, go straight to
+[QuestDB operations](#questdb-operations-jfr-only). Use `info` for a broader profile.
 
 1. **Triage**: `{{AP_QUERY_PATH}} info profile.jfr` — events, CPU vs WALL thread-group comparison (when both exist), top threads, top 20 hot methods.
 2. **Drill down**: `{{AP_QUERY_PATH}} tree profile.jfr -m HashMap.resize --depth 6 --min-pct 0.5`
@@ -92,6 +97,7 @@ Values use Go duration syntax: `500ms`, `2s`, `1m30s`.
 
 Combine with `timeline` to first identify spikes, then zoom in with `--from`/`--to` on any command.
 For same-file time-window diff, use `diff <file> --from/--to ... --vs-from/--vs-to ...` (JFR only).
+Supply each bound once with a duration. Omit a bound to leave that end open.
 
 ## Timeline flags
 
@@ -144,6 +150,64 @@ samples to the work they belong to, across every thread that worked on it.
 
 ## QuestDB operations (JFR only)
 
+Find the slowest completions, inspect one, then compare it with a known
+baseline. Use the QuestDB query log to check that two IDs ran the same SQL.
+The recording omits SQL text. A table filter can include several statements.
+
+```sh
+{{AP_QUERY_PATH}} queries profile.jfr --where table=ticks --top 5
+{{AP_QUERY_PATH}} queries profile.jfr --id 321 --context
+{{AP_QUERY_PATH}} queries profile.jfr --id 321 --vs-id 318
+{{AP_QUERY_PATH}} queries profile.jfr --where table=ticks --from 5s --to 1m --vs-from 1m --vs-to 2m
+{{AP_QUERY_PATH}} hot profile.jfr -e wall --span 'q:321:first' --top 3
+{{AP_QUERY_PATH}} queries profile.jfr --where table_id=8 --where txn=2391
+{{AP_QUERY_PATH}} user-events profile.jfr --span 'q:319:open' --type questdb.mmap --list
+```
+
+- `--context` gives the phase start, summed work and top method by self samples
+  (wall first, then the execution event). Check the sample count before drawing
+  conclusions. Related activity shows matching WAL and merge events and
+  `MMAP_TABLE_READER` calls through completion. Inspect the reported `open`,
+  `first` or `reduce` span even if it belongs to another query. The offset
+  marks its first mapping. A shared version alone cannot identify addresses.
+- `source=ambiguous` means the query read multiple table versions. Mapping
+  events omit the table ID. Even with `--where`, avoid assigning those
+  mappings to a specific table.
+- Use each ID and window bound once. `--vs-id` is the baseline.
+  Add `--context` to see details for `--id` in the same run.
+  For windows the baseline is `--from`/`--to`. DELTA is always
+  right minus left. Filters apply to both sides. Use `--top` for query lists
+  or to limit related events with `--context`.
+- Each window percentile uses only queries with a recorded value for that
+  metric. A suffix like `(n=7)` means only seven queries reported that metric.
+  A fault p99 can cover very few queries. Never add phase percentiles.
+- `--from` (inclusive) and `--to` (exclusive) select completions. All recorded
+  work for those queries still counts. With at least two matches, elapsed p50,
+  p95 and p99 use nearest ranks before `--top`. Omit `--min` for baseline comparisons.
+- `ELAPSED` includes client `WAIT`. The inclusive `--min` compares nanoseconds
+  before rounding. Lists, comparisons and `--context` show two decimal places
+  for microseconds, milliseconds and seconds.
+  `OPEN`, `FIRST` and `REDUCE` sum recorded phase spans. Reducers can overlap.
+- `MINOR` and `MAJOR` sum Linux page faults in those spans. A dash means missing
+  data. QuestDB skips zero-fault intervals. Many minor faults can indicate
+  new mappings of cached data. Major faults can involve storage I/O.
+  On `questdb.page_faults`, `user_us` and `sys_us` give user and kernel CPU
+  time for the whole interval reporting faults. Avoid attributing it all to faults.
+- Only completed queries count. Check warnings for partial captures and
+  missing completions. Inspect raw spans with `--span` if an ID is absent.
+- `READERS` lists table versions opened by the query. In `queries`, all `--where`
+  terms must match one `questdb.reader` event. Only matching readers appear.
+  Timings and fault counts still cover the whole query.
+- Compare reads with the same `table_id` and `txn`. Check their spans for
+  large memory mappings and slow unmaps, including those on another worker.
+  `old_refs` on `questdb.mmap` shows how many users held the old mapping
+  when a resize required a new one. Check `old_addr`, `old_len` and the time
+  window for a matching `questdb.munmap`. Addresses can recur.
+  For WAL, match `table_id` and find `seq_txn` in the inclusive `seq_from` to
+  `seq_to` range of `questdb.wal.txn`. The table's `txn` is a different counter.
+  A `questdb.partition.merge` event targets a table transaction (`target_txn`).
+  Check its completed WAL batch before attributing a visible change to the merge.
+
 Use `events` to check for `questdb.query` or `questdb.wal.txn` completion events and
 `spans` to check for task tags. To profile all recorded tasks of slow operations across
 workers, use the same selection on `hot`, `tree`, `threads`, `spans`, `timeline` or `user-events`.
@@ -155,8 +219,11 @@ workers, use the same selection on `hot`, `tree`, `threads`, `spans`, `timeline`
 {{AP_QUERY_PATH}} user-events profile.jfr --type questdb.mmap --operation questdb.wal.txn --operation-min 50ms --span '.*:copy'
 ```
 
-- Query selection uses `elapsed_ns` including client wait and joins `id` to `q:<id>:reduce`.
-  WAL selection uses `dur_ns` and joins `table_id`, `seq_from` and `attempt` to the apply,
+- Query selection uses `elapsed_ns` including client wait and joins `id` to `q:<id>:open`
+  (cursor setup), `q:<id>:first` (first fetch) and `q:<id>:reduce` (parallel tasks).
+  For serial aggregates check `--span 'q:.*:first'` for the scan. The owner spans exclude
+  later fetches and time between calls. Older profiles may only have reductions.
+- WAL selection uses `dur_ns` and joins `table_id`, `seq_from` and `attempt` to the apply,
   partition, open and copy phases. Attempt 1 has no suffix. Attempt 2 uses `wal:7:31:retry2:copy`.
 - `--operation-min` is inclusive. Omit it for all valid completions of the given type.
   Both flags require a value when present. Completions outside the requested time window
@@ -171,7 +238,7 @@ workers, use the same selection on `hot`, `tree`, `threads`, `spans`, `timeline`
 - `--during questdb.wal.txn` restricts samples to the emitting thread's intervals and can
   drop helpers. Use `--operation questdb.wal.txn` alone to follow the whole batch.
 - If warnings mention missing or invalid completions, check raw tasks with
-  `--span 'q:.*:reduce'` or `--span 'wal:.*'` without `--operation`. Never sum overlapping
+  `--span 'q:.*'` or `--span 'wal:.*'` without `--operation`. Never sum overlapping
   task durations to estimate latency.
 
 ## User events (JFR only)
@@ -215,7 +282,7 @@ For point events without durations, use an overlay, then zoom into the window wi
 Use `--fqn` to show fully-qualified class names (e.g. `java.util.HashMap.resize` instead of
 `HashMap.resize`). Available on hot, trace, lines, and diff.
 
-Use `--top N` to limit rows, or `--top 0` for all. By default hot prints 10 rows, spans and user-events 20,
+Use `--top N` to limit rows, or `--top 0` for all. By default hot prints 10 rows, spans, queries and user-events 20,
 and diff (per category), lines and threads all. Negative numbers are an error.
 
 ## Empty results and exit codes
@@ -242,7 +309,7 @@ When `-m` matches nothing, commands print `no stacks matching '<method>'` with:
 
 - **Self% ≈ Total%** → leaf method, bottleneck is the method itself.
 - **Total% >> Self%** → entry point, drill into `tree` to find real cost.
-- Always start with `info`. Quote specific numbers. Mention thread if `-t` was used.
+- Quote specific numbers. Mention the thread if you used `-t`.
 
 ## Starlark scripting (`script`)
 
@@ -252,6 +319,32 @@ compound predicates, multi-file comparison, CI budget enforcement.
 Run `{{AP_QUERY_PATH}} script --help` for the full scripting API reference (types, functions, examples).
 Pass either `-c CODE` or a script file. Script arguments go after `--` and arrive in `ARGS`. `--timeout` defaults to 30s.
 
+For a JFR, use `p.queries()` for all completed QuestDB queries in descending
+elapsed time, or `p.queries(5)` for the slowest five. Use `.id`, `.elapsed_ns`,
+`.client_wait_ns`, `.open_ns`, `.first_ns`, `.reduce_ns`, `.minor`, `.major` and
+`.readers` (list of dictionaries with string values). Missing measurements
+are `None`. Time and thread filters select completions and keep all their work.
+
+`p.spans()` lists intervals in start order. `p.spans("q:321:.*")` selects
+whole tags by regex. Each has `.tag`, `.offset` in seconds, `.duration_ns`,
+`.thread` and `.tid`. Query and span lists use the time and thread scope
+independently of sample filters. `p.span(tag)` narrows samples and user events
+to matching intervals. Use one regex for a group to avoid rescanning in a loop.
+On large recordings, select a span before calling `timeline()` to limit how many
+samples the script keeps. Derived profiles share the uncompressed JFR and cached records.
+When both types are present, `open()` defaults to CPU and `queries --context`
+prefers wall samples. Use `open("profile.jfr", event="wall")` for wall samples.
+
+```python
+p = open("profile.jfr")
+slow = [q for q in p.queries() if q.elapsed_ns >= 100000000]
+print("slow", len(slow), "with counters", len([q for q in slow if q.minor != None]))
+if slow:
+    first = p.span("q:%d:first" % slow[0].id)
+    for m in first.hot(3):
+        print(first.event, m.name, m.self, first.samples)
+```
+
 Key scripting APIs: `Profile.hot(sort="total")` ranks by total time instead of self time;
 `Profile.no_idle()` filters idle leaf frames (scripting equivalent of `--no-idle`);
 `Bucket.label` shows the grid interval. Use `Bucket.end` for the exact end of a partial bucket.
@@ -260,7 +353,8 @@ Key scripting APIs: `Profile.hot(sort="total")` ranks by total time instead of s
 `Profile.summary()` returns a one-line summary string;
 `Profile.start`/`.end` return scope boundaries in seconds (0/duration for unscoped root profiles; `open(start=..., end=...)`, `split()`, and `bucket.profile` are scoped);
 `Profile.timeline()` limits counts and bucket profiles to the current time window.
-If only user events match, use `bucket.profile.user_events()` to inspect them in zero-sample buckets.
+Use `bucket.profile.spans()` and `bucket.profile.user_events()` even in zero-sample buckets.
+A span appears in each bucket it overlaps.
 `open(path, start=..., end=...)` needs a JFR file and `end >= start`;
 `open(path, event=...)` fails if the file lacks the event. Filters that match nothing give a Profile with `.samples == 0`, so check it before using percentages;
 `Profile.split()` accepts duration strings (`"5s"`, `"1m30s"`) alongside float seconds;

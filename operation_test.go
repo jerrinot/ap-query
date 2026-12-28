@@ -21,8 +21,8 @@ func TestOperationSamples(t *testing.T) {
 		extra                     []string
 		phase                     string
 	}{
-		{"slow query", "questdb.query", "6.25s", "q:0:reduce", nil, ""},
-		{"both queries", "questdb.query", "90ms", "q:(0|10):reduce", nil, ""},
+		{"slow query", "questdb.query", "6.25s", "q:0:(open|first|reduce)", nil, ""},
+		{"both queries", "questdb.query", "90ms", "q:(0|10):(open|first|reduce)", nil, ""},
 		{"helper before completion", "questdb.query", "1s", "q:0:reduce", []string{"-t", "helper", "--to", "2s"}, ""},
 		{"retry", "questdb.wal.txn", "150ms", "wal:7:31:retry2:.*", nil, ""},
 		{"retry wall", "questdb.wal.txn", "100ms", "wal:7:31:retry2:.*", []string{"-e", "wall"}, ""},
@@ -57,6 +57,10 @@ func TestOperationCLI(t *testing.T) {
 		flags        []string
 		want, absent string
 	}{
+		{"cursor open", "spans", []string{"--operation", "questdb.query", "--span", ".*:open", "--list"}, "q:0:open", "q:0:first"},
+		{"first fetch", "spans", []string{"--operation", "questdb.query", "--span", ".*:first"}, "q:0:first", "q:0:reduce"},
+		{"first fetch faults", "user-events", []string{"--operation", "questdb.query", "--span", ".*:first", "--type", "questdb.page_faults", "--list"}, "span=q:0:first minor=101 major=0 user_us=8000 sys_us=11000", "reduce"},
+		{"shared mapping", "user-events", []string{"--operation", "questdb.query", "--where", "old_refs=2", "--list"}, "old_addr=0x1000 old_len=2048 old_refs=2", "len=8192"},
 		{"slow spans", "spans", []string{"--operation", "questdb.query", "--operation-min", "100ms"}, "q:0:reduce", "q:10:reduce"},
 		{"both attempts", "spans", []string{"--list", "--operation", "questdb.wal.txn"}, "Spans: 3,", "q:"},
 		{"one helper", "spans", []string{"--list", "--operation", "questdb.wal.txn", "--operation-min", "21ms", "-t", "helper", "--from", "0s", "--to", "2s"}, "wal:7:31:retry2:copy", ":apply"},
@@ -131,7 +135,7 @@ func TestOperationIdentity(t *testing.T) {
 		name, operation, data string
 		want, reject          []string
 	}{
-		{"zero query", "questdb.query", "id=0 elapsed_ns=0", []string{"q:0:reduce"}, []string{"q:10:reduce", "q:0", "q:0:reduce:other", "q:-0:reduce", "q::reduce", "wal:0:0:apply"}},
+		{"zero query", "questdb.query", "id=0 elapsed_ns=0", []string{"q:0:open", "q:0:first", "q:0:reduce"}, []string{"q:10:open", "q:0:first:other", "q:0:open:", "q:10:reduce", "q:0", "q:0:reduce:other", "q:-0:reduce", "q::reduce", "wal:0:0:apply"}},
 		{"large id", "questdb.query", "elapsed_ns=9223372036854775807 id=9223372036854775807", []string{"q:9223372036854775807:reduce"}, []string{"q:9223372036854775808:reduce", "q:0:reduce", "q:9223372036854775807:other"}},
 		{"wal", "questdb.wal.txn", `table="trades a" table_id=3 seq_from=20 seq_to=30 dur_ns=1`, []string{"wal:3:20:apply", "wal:3:20:partition", "wal:3:20:open", "wal:3:20:copy"}, []string{"wal:3:30:apply", "wal:4:20:apply", "wal:3:20:retry2:apply", "wal:3:20:retry1:apply", "wal:3:20:append", "wal:3:20", "q:20:reduce"}},
 		{"wal retry", "questdb.wal.txn", "table_id=3 seq_from=20 attempt=12 dur_ns=10", []string{"wal:3:20:retry12:apply"}, []string{"wal:3:20:apply", "wal:3:20:retry2:apply", "wal:3:20:retry12:copy:open", "wal:3:20:retry:copy"}},

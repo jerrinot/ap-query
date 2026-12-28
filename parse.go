@@ -176,6 +176,9 @@ type spanEvent struct {
 }
 
 type parseOpts struct {
+	onSpan            func(spanEvent) error // stream intervals without retaining all spans
+	onUser            func(userEvent) error // stream selected userTypes
+	sampleSpans       *spanIndex            // known intervals, checked before resolving stacks
 	operation         *operationFilter
 	during            *userFilter
 	countUsers        bool
@@ -196,7 +199,7 @@ func warnf(w io.Writer, format string, args ...any) {
 }
 
 type parsedProfile struct {
-	jfr           bool // parsed from a JFR recording, which can be re-read with timestamps
+	jfrData       []byte // retained for lazy script views only
 	userCounts    map[string]int
 	userEvents    []userEvent
 	eventCounts   map[string]int
@@ -206,7 +209,7 @@ type parsedProfile struct {
 	spanNanos     int64                   // total recording span from chunk header scan
 	execEventName string                  // resolved name for ExecutionSample (e.g. "cpu", "branch-misses")
 	spans         []spanEvent             // profiler.Span events, nil unless collected
-	spanEventSeen bool                    // at least one profiler.Span event was parsed
+	spanCount     int                     // profiler.Span records before filtering
 }
 
 // cachedStackTrace stores a resolved stacktrace in root->leaf order plus
@@ -478,18 +481,6 @@ func classifyEvent(p *parser.Parser, typ def.TypeID, execEventName string) (jfrE
 	}
 }
 
-// parseJFRData reads and parses the JFR recording at path.
-func parseJFRData(path string, stackEvents map[string]struct{}, opts parseOpts) (*parsedProfile, error) {
-	buf, err := readInput(path, nil)
-	if err != nil {
-		return nil, err
-	}
-	if !isJFR(buf) {
-		return nil, errNotJFR(path)
-	}
-	return parseJFR(buf, stackEvents, opts)
-}
-
 func parseJFR(buf []byte, stackEvents map[string]struct{}, opts parseOpts) (*parsedProfile, error) {
 	// Scan chunk headers for origin/span before event parsing.
 	originNanos, spanNanos, scanErr := scanChunkHeaders(buf, opts.errOut)
@@ -522,13 +513,13 @@ func parseJFR(buf []byte, stackEvents map[string]struct{}, opts parseOpts) (*par
 
 	filterSpans := opts.spanFilter != nil || opts.operation != nil
 	collectSpans := opts.collectSpans || filterSpans
-	collectTimestamps := opts.collectTimestamps || filterSpans || opts.during != nil
+	collectTimestamps := opts.collectTimestamps || opts.sampleSpans != nil || filterSpans || opts.during != nil
 	var timedByEvent map[string][]timedEvent
 	if collectTimestamps {
 		timedByEvent = make(map[string][]timedEvent, len(wantEvents))
 	}
 	var spans []spanEvent
-	spanEventSeen := false
+	spanCount := 0
 
 	execEventName := "cpu"
 
@@ -567,16 +558,24 @@ func parseJFR(buf []byte, stackEvents map[string]struct{}, opts parseOpts) (*par
 		}
 
 		if p.TypeMap.T_SPAN >= 0 && typ == p.TypeMap.T_SPAN {
-			spanEventSeen = true
-			if collectSpans {
+			spanCount++
+			if collectSpans || opts.onSpan != nil {
 				hdr := p.ChunkHeader()
-				spans = append(spans, spanEvent{
+				s := spanEvent{
 					offsetNanos:   ticksToNanos(p.Span.StartTime, hdr.StartTicks, hdr.StartNanos, uint64(originNanos), hdr.TicksPerSecond),
 					durationNanos: ticksDurationToNanos(p.Span.Duration, hdr.TicksPerSecond),
 					tid:           uint64(p.Span.EventThread),
 					thread:        resolveThread(p, p.Span.EventThread),
 					tag:           resolveString(p, p.Span.Tag),
-				})
+				}
+				if opts.onSpan != nil {
+					if err := opts.onSpan(s); err != nil {
+						return nil, err
+					}
+				}
+				if collectSpans {
+					spans = append(spans, s)
+				}
 			}
 			continue
 		}
@@ -595,7 +594,7 @@ func parseJFR(buf []byte, stackEvents map[string]struct{}, opts parseOpts) (*par
 			hdr := p.ChunkHeader()
 			offsetNanos := ticksToNanos(info.startTicks, hdr.StartTicks, hdr.StartNanos, uint64(originNanos), hdr.TicksPerSecond)
 
-			if !opts.window.contains(offsetNanos) {
+			if !opts.window.contains(offsetNanos) || opts.sampleSpans != nil && !opts.sampleSpans.contains(uint64(info.thRef), offsetNanos) {
 				continue
 			}
 
@@ -676,7 +675,6 @@ func parseJFR(buf []byte, stackEvents map[string]struct{}, opts parseOpts) (*par
 	}
 
 	return &parsedProfile{
-		jfr:           true,
 		eventCounts:   counts,
 		userCounts:    users.counts,
 		userEvents:    users.events,
@@ -686,7 +684,7 @@ func parseJFR(buf []byte, stackEvents map[string]struct{}, opts parseOpts) (*par
 		spanNanos:     spanNanos,
 		execEventName: execEventName,
 		spans:         spans,
-		spanEventSeen: spanEventSeen,
+		spanCount:     spanCount,
 	}, nil
 }
 

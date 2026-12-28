@@ -269,6 +269,7 @@ func TestDiffWindowModeValidation(t *testing.T) {
 		{"two files with window flags", []string{"diff", path, path, "--from", "0s", "--vs-from", "0s"}, false, "", "can only be used with single-file diff mode"},
 		{"non-JFR rejected", []string{"diff", jfrFixture("perf.collapsed"), "--from", "0s", "--vs-from", "1s"}, false, "", "single-file window diff requires a JFR file"},
 		{"invalid vs range", []string{"diff", path, "--from", "0s", "--vs-from", "2s", "--vs-to", "1s"}, false, "", "--vs-to must be >= --vs-from"},
+		{"empty bound", []string{"diff", path, "--from", "0s", "--vs-from=", "--vs-to", "1s"}, false, "", "--vs-from"},
 		{"repeated --to", []string{"diff", path, "--from", "1s", "--to", "2s", "--vs-from", "3s", "--to", "4s"}, false, "", "--to must not be repeated"},
 		{"repeated --vs-from", []string{"diff", path, "--from", "1s", "--vs-from", "2s", "--vs-from", "3s"}, false, "", "--vs-from must not be repeated"},
 	}

@@ -62,6 +62,7 @@ func TestCLIRejectsNegativeCounts(t *testing.T) {
 		"hot":         {"top"},
 		"info":        {"expand", "top-methods", "top-threads"},
 		"lines":       {"top"},
+		"queries":     {"top"},
 		"spans":       {"top"},
 		"threads":     {"top"},
 		"timeline":    {"buckets", "top"},

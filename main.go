@@ -242,8 +242,12 @@ Exit codes: 0 = done, also if no sample matched (output starts with "no samples:
 and names the filter); 1 = error or failed --assert-below; script: see script --help.
 
 Examples:
+  ap-query events profile.jfr
   ap-query info profile.jfr
   ap-query user-events profile.jfr
+  ap-query queries profile.jfr --min 100ms
+  ap-query queries profile.jfr --id 321 --context
+  ap-query queries profile.jfr --id 321 --vs-id 318
   ap-query hot profile.jfr --during demo.write --during-min 100ms
   ap-query hot profile.jfr --operation questdb.query --operation-min 100ms
   ap-query hot profile.jfr --event cpu --top 20
@@ -283,6 +287,7 @@ Run 'ap-query <command> --help' for command-specific help.`,
 		newDiffCmd(ioStreams),
 		newEventsCmd(ioStreams),
 		newUserEventsCmd(ioStreams),
+		newQueriesCmd(ioStreams),
 		newScriptCmd(ioStreams),
 		newInitCmd(ioStreams),
 		newUpdateCmd(ioStreams),

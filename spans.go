@@ -28,8 +28,9 @@ the work in this recording".
 slowest commit or request, then drill down with --span TAG on hot/tree/callers/timeline.
 
 --operation questdb.query --operation-min 100ms selects queries that took at least 100ms
-and matches their tasks by query ID. --operation questdb.wal.txn matches tasks by table ID,
-first transaction and retry attempt. --span and --span-min further
+and matches cursor open (q:<id>:open), first fetch (q:<id>:first) and parallel reductions
+(q:<id>:reduce). --operation questdb.wal.txn matches tasks by table ID, first transaction
+and retry attempt. --span and --span-min further
 restrict individual spans by tag and length. --thread and --from/--to restrict the samples
 counted. With --list they restrict the spans instead, to those on matching threads that overlap
 the window. --during, --during-min and --where filter summary samples and cannot be used with --list.`,
@@ -50,7 +51,7 @@ the window. --during, --during-min and --where filter summary samples and cannot
 			}
 			printEventSelectionForSingle(ioStreams.err, lp.eventType, lp.eventReason, lp.rec.scopedEventCounts())
 			reportWindow(ioStreams.err, lp.window)
-			if !lp.rec.parsed.spanEventSeen {
+			if lp.rec.parsed.spanCount == 0 {
 				fmt.Fprintln(ioStreams.err, "warning: recording has no profiler.Span events (needs async-profiler 4.5+ and an instrumented application)")
 			}
 			if list {

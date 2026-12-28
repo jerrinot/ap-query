@@ -72,20 +72,26 @@ func parseOperationNumber(s string) int64 {
 	return int64(n)
 }
 
+func queryCompletion(e userEvent) (id, elapsed int64) {
+	id, elapsed = -1, -1
+	for key, value := range e.fields {
+		switch key {
+		case "id":
+			id = parseOperationNumber(value)
+		case "elapsed_ns":
+			elapsed = parseOperationNumber(value)
+		}
+	}
+	return id, elapsed
+}
+
 // add records the operation for matching tasks and reports whether to
 // include the completion itself. Thread and time filters apply afterwards.
 func (idx *operationIndex) add(e userEvent) bool {
 	id := operationID{id: -1}
 	duration := int64(-1)
 	if idx.name == queryOperation {
-		for key, value := range e.fields {
-			switch key {
-			case "id":
-				id.id = parseOperationNumber(value)
-			case "elapsed_ns":
-				duration = parseOperationNumber(value)
-			}
-		}
+		id.id, duration = queryCompletion(e)
 	} else {
 		id.table, id.attempt = -1, 1
 		for key, value := range e.fields {
@@ -117,18 +123,22 @@ func (idx *operationIndex) add(e userEvent) bool {
 	return selected
 }
 
+func queryTag(tag string) (int64, string) {
+	s, ok := strings.CutPrefix(tag, "q:")
+	if ok {
+		number, phase, _ := strings.Cut(s, ":")
+		switch phase {
+		case "open", "first", "reduce":
+			return parseOperationNumber(number), phase
+		}
+	}
+	return -1, ""
+}
+
 func (idx *operationIndex) spanID(tag string) (operationID, bool) {
 	if idx.name == queryOperation {
-		s, ok := strings.CutPrefix(tag, "q:")
-		if !ok {
-			return operationID{}, false
-		}
-		s, ok = strings.CutSuffix(s, ":reduce")
-		if !ok {
-			return operationID{}, false
-		}
-		id := operationID{id: parseOperationNumber(s)}
-		return id, id.id >= 0
+		id, _ := queryTag(tag)
+		return operationID{id: id}, id >= 0
 	}
 	s, ok := strings.CutPrefix(tag, "wal:")
 	if !ok {

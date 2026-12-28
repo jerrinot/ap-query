@@ -56,7 +56,7 @@ explicitly to use `ap-query`.
 The format is detected from the content. File names don't matter and any input may be gzipped.
 
 - JFR: all commands and flags
-- pprof: no `timeline`, `--from`/`--to`, `--span`, `--operation` or `--during`, which need per-sample timestamps
+- pprof: no JFR records (`queries`, `spans`, `user-events`) or time filters (`timeline`, `--from`/`--to`, `--span`, `--operation`, `--during`)
 - collapsed-stack text: one `frame;frame count` per line, no event types
 - `-`: read pprof or collapsed text from stdin
 
@@ -71,8 +71,8 @@ Other files are rejected. So is an `--event` that the recording doesn't contain.
 
 ### Application events in JFR
 
-`events` and `info` list async-profiler user events separately from stack
-samples. Use a type from your recording in place of `demo.write`.
+`events` lists sample counts, span counts and async-profiler user events
+separately. Use a type from your recording in place of `demo.write`.
 
 ```bash
 ap-query events profile.jfr
@@ -91,8 +91,129 @@ and selects samples on the same thread. See `ap-query script --help` for
 The fixtures in `testdata/user-events*.jfr` include a recording with no
 stack samples. Regenerate just these fixtures with JDK 22+ and async-profiler
 4.5+ using `./testdata/gen/generate.sh /path/to/libasyncProfiler.so user-events`.
+Use `spans-only` in place of `user-events` to regenerate the span fixture
+with no stack samples.
 
 ### Slow QuestDB queries and WAL batches
+
+Run `queries` to see which phases of a slow request have recorded work.
+It lists completions by elapsed time, longest first. The count includes
+all matches before the default limit of 20. For two or more matches it also
+shows elapsed p50, p95 and p99 using nearest ranks before applying that limit.
+Use `--top 0` for all rows.
+
+```sh
+ap-query events profile.jfr
+ap-query queries profile.jfr --where table=ticks --from 5s --to 1m --vs-from 1m --vs-to 2m
+ap-query queries profile.jfr --min 100ms --top 5
+ap-query queries profile.jfr --id 321 --context
+ap-query queries profile.jfr --id 321 --vs-id 318
+ap-query queries profile.jfr --where table_id=8 --where txn=2391
+ap-query spans profile.jfr --span 'q:321:.*' --list
+ap-query user-events profile.jfr --span 'q:321:.*' --list
+ap-query user-events profile.jfr --type questdb.partition.merge --where table_id=8 --where target_txn=2391 --list
+ap-query user-events profile.jfr --type questdb.mmap --where tag=MMAP_TABLE_READER --group-by old_refs
+```
+
+**Inspect one query.** `--context` shows each phase's earliest start, worker
+or thread count, total work, faults, CPU and top method by self samples.
+It prefers wall samples and falls back to the execution event for that phase.
+Related activity includes matching writer events and reader mappings through
+completion, even when another query opened the same table version. Each
+`open`, `first` or `reduce` mapping row starts at that span's first
+`MMAP_TABLE_READER` event. `replacements`
+counts mappings with `old_refs`, shown as one value or a range. Use `--top`
+to limit related rows. Check the original span to inspect individual addresses.
+A matching table version alone cannot prove which addresses the query accessed.
+
+For a join, `q:50:open reader_mmaps=5 source=ambiguous` means query 50
+made five mappings during setup and read multiple table versions. Mapping
+events omit table IDs, so filtering with `--where` cannot tell which table
+those mappings belong to.
+
+**Compare two IDs.** Give `--id` and the baseline `--vs-id` once each. Add `--context` to include
+details for `--id` in the same run. Check the SQL in the server log first.
+The query events omit SQL and a table can have many different queries.
+The CLI compares transaction numbers only for the same table ID. For joins
+use `--where table_id=...` to select one table version.
+
+**Compare two windows.** `--from` and `--to` select the baseline. Add
+`--vs-from` or `--vs-to` to compare a second period in the same JFR.
+Supply at least one bound per window and omit `--id` and `--top`. As with
+`diff`, a bound must have a value and can appear only once. Each percentile
+uses only queries with a recorded value for that metric. A suffix such as
+`(n=7)` means seven queries contributed out of a larger window. Phase p99s
+can come from different queries. Both comparison modes apply filters to
+both sides and compute DELTA as right minus left before rounding.
+
+- `--from` includes the given offset. `--to` excludes it. The window selects
+  query completions and keeps all recorded work for those queries.
+  Compare quiet and busy periods without `--min` to see the full distribution.
+- `ELAPSED` includes `WAIT` for the client. `--min` includes the stated duration
+  and compares nanoseconds before rounding. Lists, comparisons and `--context`
+  show two decimal places for microseconds, milliseconds and seconds.
+- `OPEN`, `FIRST` and `REDUCE` sum recorded span durations by phase across
+  workers. Parallel tasks can overlap. Use elapsed time for latency.
+- `MINOR` and `MAJOR` sum Linux page faults in those spans. A minor fault can
+  install a page already in memory. A major fault can require storage I/O.
+  A dash means no recorded value. QuestDB skips zero-fault intervals.
+  On each `questdb.page_faults` event, `user_us` and `sys_us` measure the
+  thread's user and kernel CPU time across the entire span interval.
+  They include work unrelated to fault handling.
+- `READERS` lists the table versions the query opened. Each `--where` condition
+  matches a field of the same `questdb.reader` event. Only matching readers
+  appear, while timings and counts still cover the whole query.
+
+Only completed queries count. If the CLI warns about missing completions,
+look at raw spans for the affected ID. A capture that starts mid-query can
+show full elapsed time with only some of the work. Filters on reader fields
+require a reader event during cursor setup.
+
+**Check a pattern across the recording.** In Starlark, `p.queries()` lists
+completed queries in descending elapsed time. Time and thread filters select
+completions. `p.spans()` lists intervals overlapping the window in start order.
+Both methods work independently of sample filters. `p.span(tag)` restricts
+samples and user events to the matching spans on their own threads. Tags
+use whole-string regular expressions. Use a single pattern to select a group
+of queries because each selection may scan the recording.
+If `events` lists both CPU and wall samples, `open()` defaults to CPU.
+Use `open(ARGS[0], event="wall")` for the wall samples shown by `--context`.
+
+```sh
+ap-query script -c '
+p = open(ARGS[0])
+slow = [q for q in p.queries() if q.elapsed_ns >= 100000000]
+print("slow", len(slow), "with counters", len([q for q in slow if q.minor != None]))
+if slow:
+    tag = "q:%d:first" % slow[0].id
+    first = p.span(tag)
+    print(tag, len(p.spans(tag)), "spans", first.samples, first.event, "samples")
+    for m in first.hot(3):
+        print(m.name, m.self)
+' -- profile.jfr
+```
+
+Derived profiles share the uncompressed JFR and cache the user events, queries
+and spans on first use. Select a span before calling `timeline()` to keep
+fewer samples in memory. For one query, `queries --id 321 --context` needs
+no script. See `script --help` for all fields and the meaning of `None`.
+
+Even without stack samples, `timeline()` returns buckets for spans and user
+events. Inspect `bucket.profile.spans()` and `bucket.profile.user_events()`.
+Each bucket includes every span it overlaps, so summing span counts across
+buckets can count a long span twice.
+
+If a slow fetch has many minor faults, compare other queries with the same
+`table_id` and `txn`. Look for large `questdb.mmap` or `questdb.munmap` events
+in their query spans. A different worker may have changed the mappings.
+An `mmap` with `old_refs` records a resize that needed a new mapping because
+other users still held the old one. `old_addr` and `old_len` identify that
+mapping. Check the timestamps as the OS can reuse addresses.
+For WAL tables, check the batch whose `seq_from` through `seq_to` range
+contains that reader's `seq_txn`. The table transaction `txn` and the WAL
+sequence use different counters. A `questdb.partition.merge` event shows a
+merge into a composite partition. Compare its `target_txn` with the reader's
+`txn` and check for a completed WAL batch. A merge alone cannot prove a commit.
 
 With QuestDB task spans and completion events in the same JFR, use
 `--operation` to follow work across threads. For example, find the methods
@@ -108,7 +229,7 @@ ap-query user-events profile.jfr --type questdb.mmap --operation questdb.wal.txn
 
 | Completion type | Duration field | Task tags |
 |---|---|---|
-| `questdb.query` | `elapsed_ns`, including client wait | `q:<id>:reduce` |
+| `questdb.query` | `elapsed_ns`, including client wait | `q:<id>:open`, `q:<id>:first`, `q:<id>:reduce` |
 | `questdb.wal.txn` | `dur_ns` | `wal:<table_id>:<seq_from>:<phase>`, with `:retryN` before the phase on replay |
 
 The minimum is inclusive. Omit `--operation-min` to include all valid completions
@@ -119,6 +240,12 @@ flags still limit the output.
 The CLI matches tasks by query ID or by WAL table ID, first transaction
 and retry attempt. A delay in recording the completion event doesn't
 exclude earlier tasks.
+
+For slow indexed queries, try `--span 'q:.*:open'` to see cursor setup (including
+reader refresh), then `--span 'q:.*:first'` for the first fetch. A serial aggregate
+can do the entire scan on that fetch. These spans exclude time between calls
+and later fetches. Parallel tasks have their own `reduce` spans on any worker.
+Older recordings can have only `reduce` spans.
 
 - `--span` matches a whole tag. `--span-min` tests each task separately.
   A 300 ms query can have only 2 ms tasks. Use `--operation-min 100ms` to find it.
@@ -132,7 +259,7 @@ exclude earlier tasks.
   the CLI warns and keeps the tasks it can see. Sample totals may be incomplete.
 - The CLI warns and skips tasks without a completion and completions with
   missing or invalid IDs or durations. Inspect raw tasks with
-  `--span 'q:.*:reduce'` or `--span 'wal:.*'` alone.
+  `--span 'q:.*'` or `--span 'wal:.*'` alone.
 
 Regenerate the two-chunk recording with
 `./testdata/gen/generate.sh /path/to/libasyncProfiler.so operations` (JDK 22+, async-profiler 4.5+).

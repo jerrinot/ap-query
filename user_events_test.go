@@ -198,7 +198,7 @@ func TestUserEventsOnly(t *testing.T) {
 	t.Parallel()
 	const file = "testdata/user-events-only.jfr"
 	code, out, errOut := runCLIForTest(t, []string{"events", file}, nil)
-	if code != 0 || strings.Join(strings.Fields(out), " ") != "USER EVENT COUNT demo.write 3 demo.raw 1 demo.split 1" {
+	if code != 0 || strings.Join(strings.Fields(out), " ") != "Spans: 1 USER EVENT COUNT demo.write 3 demo.raw 1 demo.split 1" {
 		t.Fatalf("events: %s %s", out, errOut)
 	}
 	code, out, errOut = runCLIForTest(t, []string{"script", "-c", `

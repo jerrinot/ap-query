@@ -22,6 +22,8 @@ Functions:
       start/end: time window, Go duration syntax (e.g. "5s", "1m30s"). An error unless JFR.
       thread: substring match on thread name.
       Filters that match nothing give a Profile with .samples == 0.
+      A JFR with only user events or spans also works. Omit event in that case.
+      JFR profiles retain the uncompressed input for later operations.
 
   diff(a, b, min_delta=0.5, top=0, fqn=False) → Diff
       Compare two Profiles by self%. Returns categorized changes, without unchanged methods.
@@ -64,12 +66,22 @@ Types:
     .timeline(resolution?, buckets?)   → list[Bucket]     Time buckets. JFR only.
         resolution: duration string ("1s") or keyword-only numeric seconds (resolution=30).
         A window holds at most one bucket per nanosecond.
-        If only user events match, buckets have zero samples. Read the records
-        with bucket.profile.user_events(). An empty window returns [].
+        Spans and user events can populate buckets with zero samples. Read them
+        with bucket.profile.spans() and bucket.profile.user_events(). A span
+        appears in each bucket it overlaps. An empty window returns [].
         First call re-parses JFR with timestamps (expensive on large files).
     .user_events(type="") → list[UserEvent]  JFR only, in emission order. Omit type for all.
         Respects open(thread=...), the profile time window, split() and bucket boundaries.
-        Stack predicates do not apply to these records. First use may load timed JFR data.
+        span() also restricts emission to matching intervals on that thread.
+        Stack predicates do not apply to these records. First use loads the user events.
+    .queries(n=0) → list[Query]  Completed QuestDB queries, slowest first. Zero means all.
+        Time and thread select completions. Keeps earlier work and tasks on other threads.
+    .spans(tag="") → list[Span]  Intervals in start order, optionally by whole-tag RE2.
+        Returns full spans overlapping the profile time window on matching threads.
+        queries() and spans() read JFR records independently of sample filters.
+    .span(tag) → Profile  Keep samples and user events inside matching spans, JFR only.
+        Match the entire tag using RE2. Intervals on the same thread count once.
+        Chain filters to intersect selections. Each new selection can scan the recording.
     .during(type, min_duration="", max_duration="", where={}) → Profile  JFR only.
         Keep samples on the emitting thread in [emission - dur_ns, emission).
         Use for events that report elapsed nanoseconds at completion. Overlaps count once.
@@ -86,6 +98,23 @@ Types:
     .callers(method, depth=4, min_pct=1.0)   → string  Callers tree toward root.
     .no_idle()                             → Profile  Remove idle leaf frames (same as CLI --no-idle).
     .summary()                             → string  One-line summary: "event: N samples, Xs, M stacks".
+
+  Query
+    .id            int
+    .offset        float — completion time in seconds from recording start
+    .thread        string — thread that emitted the completion
+    .outcome       string — ok, error, or "-" when missing
+    .elapsed_ns    int — cursor lifetime including client wait
+    .client_wait_ns, .open_ns, .first_ns, .reduce_ns   int or None
+    .minor, .major int or None — recorded page faults, zero-fault intervals can be absent
+    .readers       list[dict[string,string]] — questdb.reader fields, including table_id and txn
+
+  Span
+    .tag           string
+    .offset        float — start in seconds from recording start
+    .duration_ns   int — interval length
+    .thread        string — worker name
+    .tid           int — recording thread ID
 
   UserEvent
     .type          string — application event name
@@ -176,6 +205,18 @@ Examples:
   for m in diff(fast, slow).regressions:
       print(m.name, m.delta)
 
+  # Count slow QuestDB queries and inspect one first fetch
+  # For wall samples like queries --context, pass event="wall" when available.
+  p = open("profile.jfr")
+  slow = [q for q in p.queries() if q.elapsed_ns >= 100000000]
+  print("slow", len(slow), "with counters", len([q for q in slow if q.minor != None]))
+  if slow:
+      tag = "q:%d:first" % slow[0].id
+      first = p.span(tag)
+      print(tag, len(p.spans(tag)), "spans", first.samples, first.event, "samples")
+      for m in first.hot(3):
+          print(m.name, m.self)
+
   # Filter + emit pipeline:  ap-query script -c '...' | ap-query hot -
   p = open("profile.jfr")
   for s in p.stacks:
@@ -219,8 +260,8 @@ Examples:
   # Filter by thread name (thread_has, not has() — has() searches frames only)
   workers = open("profile.jfr").filter(lambda s: s.thread_has("worker"))
 
-Caching: filter()/no_idle() profiles reuse the parent's parsed timeline data —
-no re-parse. timeline()/split() on a filtered profile is cheap.
+Derived profiles share the input and cached user events, queries and spans. Use one
+tag expression for a group of spans to avoid repeated scans in a loop.
 
 Windowing: compare time windows within a single recording.
   Two approaches:

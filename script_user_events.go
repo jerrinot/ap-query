@@ -10,12 +10,28 @@ import (
 	"go.starlark.net/starlarkstruct"
 )
 
+// A script can ask for a handful of user events in a file with millions
+// of wall samples. Load the records once without materializing those samples.
+func (p *starlarkProfile) ensureUsers(errOut io.Writer) (*parsedProfile, error) {
+	if p.records == nil {
+		return p.parsed, nil
+	}
+	if p.records.users == nil {
+		users, err := parseJFR(p.records.data, nil, parseOpts{collectUsers: true, errOut: errOut})
+		if err != nil {
+			return nil, err
+		}
+		p.records.users = users
+	}
+	return p.records.users, nil
+}
+
 func (p *starlarkProfile) userSource(method, name string, errOut io.Writer) (*parsedProfile, error) {
-	parsed, err := p.ensureTimedParsed(true, errOut)
+	parsed, err := p.ensureUsers(errOut)
 	if err != nil {
 		return nil, fmt.Errorf("%s: %w", method, err)
 	}
-	if parsed == nil {
+	if parsed == nil || parsed.userCounts == nil {
 		return nil, fmt.Errorf("%s requires JFR data", method)
 	}
 	if err := checkUserType(parsed.userCounts, name); err != nil {
@@ -25,7 +41,27 @@ func (p *starlarkProfile) userSource(method, name string, errOut io.Writer) (*pa
 }
 
 func (p *starlarkProfile) includesUserEvent(e userEvent) bool {
-	return e.inScope(p.scopeOrigin(), p.scopeEnd(-1), p.userThread)
+	if !e.inScope(p.scopeOrigin(), p.scopeEnd(-1), p.userThread) {
+		return false
+	}
+	for _, idx := range p.spanFilters {
+		if !idx.contains(e.tid, e.offsetNanos) {
+			return false
+		}
+	}
+	return true
+}
+
+func scriptFields(e userEvent) *starlark.Dict {
+	fields := starlark.NewDict(0)
+	for key, value := range e.fields {
+		k := starlark.String(key)
+		if _, exists, _ := fields.Get(k); !exists {
+			// Fresh, mutable dictionary with string keys.
+			fields.SetKey(k, starlark.String(value))
+		}
+	}
+	return fields
 }
 
 func (p *starlarkProfile) methodUserEvents(thread *starlark.Thread, b *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
@@ -49,15 +85,6 @@ func (p *starlarkProfile) methodUserEvents(thread *starlark.Thread, b *starlark.
 	})
 	out := make([]starlark.Value, len(records))
 	for i, e := range records {
-		fields := starlark.NewDict(0)
-		for key, value := range e.fields {
-			k := starlark.String(key)
-			if _, exists, _ := fields.Get(k); !exists {
-				if err := fields.SetKey(k, starlark.String(value)); err != nil {
-					return nil, err
-				}
-			}
-		}
 		var duration starlark.Value = starlark.None
 		if d := e.duration(); d >= 0 {
 			duration = starlark.MakeInt64(d)
@@ -68,7 +95,7 @@ func (p *starlarkProfile) methodUserEvents(thread *starlark.Thread, b *starlark.
 			"thread":      starlark.String(e.thread),
 			"tid":         starlark.MakeUint64(e.tid),
 			"data":        starlark.String(e.data),
-			"fields":      fields,
+			"fields":      scriptFields(*e),
 			"duration_ns": duration,
 		})
 	}
@@ -104,7 +131,8 @@ func (p *starlarkProfile) methodDuring(thread *starlark.Thread, b *starlark.Buil
 			f.where[key] = value
 		}
 	}
-	parsed, err := p.userSource(b.Name(), f.name, scriptIO(thread).err)
+	errOut := scriptIO(thread).err
+	parsed, err := p.userSource(b.Name(), f.name, errOut)
 	if err != nil {
 		return nil, err
 	}
@@ -112,6 +140,5 @@ func (p *starlarkProfile) methodDuring(thread *starlark.Thread, b *starlark.Buil
 	if err != nil {
 		return nil, err
 	}
-	events := index.filterTimed(p.resolveTimedEvents(parsed))
-	return p.cloneScopedChild(newTimedSamples(events), parsed, p.scopeOrigin(), p.scopeEnd(parsed.spanNanos)-p.scopeOrigin()), nil
+	return p.selectIntervals(index, errOut)
 }

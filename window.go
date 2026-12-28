@@ -3,7 +3,20 @@ package main
 import (
 	"fmt"
 	"time"
+
+	"github.com/spf13/cobra"
 )
+
+// An omitted bound leaves a comparison window open. Reject an empty
+// argument so a missing shell variable cannot silently widen the window.
+func windowBound(cmd *cobra.Command, dst *string, name, usage string) {
+	cmd.Flags().Func(name, usage, func(s string) error {
+		if *dst != "" {
+			return fmt.Errorf("--%s must not be repeated", name)
+		}
+		return nonEmptyValue(dst)(s)
+	})
+}
 
 type durationWindow struct {
 	fromNanos int64
@@ -32,6 +45,9 @@ func (w *durationWindow) contains(offsetNanos int64) bool {
 func (w *durationWindow) overlaps(startNanos, lengthNanos int64) bool {
 	if w == nil {
 		return true
+	}
+	if w.fromNanos >= 0 && w.fromNanos == w.toNanos {
+		return false
 	}
 	return (w.toNanos < 0 || startNanos < w.toNanos) &&
 		(w.fromNanos < 0 || startNanos >= w.fromNanos || startNanos+lengthNanos > w.fromNanos)

@@ -9,6 +9,7 @@ import java.lang.foreign.SymbolLookup;
 import java.lang.invoke.MethodHandle;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
+import java.util.List;
 
 import static java.lang.foreign.ValueLayout.*;
 
@@ -31,6 +32,10 @@ public class UserEventWorkload {
                 FunctionDescriptor.of(ADDRESS, JAVA_INT, ADDRESS, JAVA_LONG));
         if (args.length > 1 && args[1].equals("operations")) {
             operations();
+            return;
+        }
+        if (args.length > 1 && args[1].equals("joins")) {
+            joins();
             return;
         }
         // Change pool IDs across JVMs for the multi-chunk test.
@@ -60,9 +65,39 @@ public class UserEventWorkload {
         worker.join();
     }
 
+    // Both join orders, a self-join, and two unrelated snapshots. Query
+    // zero runs last so its report can include mappings from the others.
+    static void joins() throws Throwable {
+        int reader = type("questdb.reader");
+        int query = type("questdb.query");
+        int mmap = type("questdb.mmap");
+        String trades = "table=trades table_id=7 txn=2 seq_txn=2";
+        String other = "table=other table_id=8 txn=3 seq_txn=3";
+        var snapshots = List.of(
+                List.of(trades, other),
+                List.of(other, trades),
+                List.of(trades, trades),
+                List.of("table=other table_id=8 txn=2 seq_txn=2"),
+                List.of("table=trades table_id=7 txn=1 seq_txn=1")
+        );
+        record(type("questdb.wal.txn"), "table_id=7 seq_from=2 seq_to=2 dur_ns=1000");
+        for (int id = snapshots.size() - 1; id >= 0; id--) {
+            long start = Span.start();
+            record(mmap, id == 0 ? "tag=MMAP_TABLE_READER old_refs=4" : "tag=MMAP_TABLE_READER");
+            for (String snapshot : snapshots.get(id)) {
+                record(reader, "id=" + id + " " + snapshot);
+            }
+            Span.end(start, "q:" + id + ":open");
+            int elapsed = id == 0 ? 4_570_000 : 4_490_000;
+            record(query, "id=" + id + " elapsed_ns=" + elapsed + " client_wait_ns=0 outcome=ok");
+        }
+    }
+
     // Two queries share a reducer. The slow query completes in the next
     // chunk. A WAL batch and its replay use the same table and sequence.
     static void operations() throws Throwable {
+        int reader = type("questdb.reader");
+        int faults = type("questdb.page_faults");
         int query = type("questdb.query");
         int wal = type("questdb.wal.txn");
         int mmap = type("questdb.mmap");
@@ -70,7 +105,8 @@ public class UserEventWorkload {
             try {
                 long slow = Span.start();
                 busy(100);
-                record(mmap, "len=4096");
+                record(mmap, "len=4096 addr=0x2000 old_addr=0x1000 old_len=2048 old_refs=2 tag=MMAP_TABLE_READER");
+                record(faults, "span=q:0:reduce minor=5 major=1 user_us=51000 sys_us=15000");
                 Span.end(slow, "q:0:reduce");
                 long fast = Span.start();
                 busy(40);
@@ -83,8 +119,16 @@ public class UserEventWorkload {
                 throw new AssertionError(t);
             }
         }, "helper");
-        startWorker(worker);
         long start = Span.start();
+        busy(20);
+        record(reader, "id=0 table=trades table_id=7 txn=36 seq_txn=30 rows=500 partitions=1");
+        Span.end(start, "q:0:open");
+        startWorker(worker);
+        start = Span.start();
+        busy(30);
+        record(faults, "span=q:0:first minor=101 major=0 user_us=8000 sys_us=11000");
+        Span.end(start, "q:0:first");
+        start = Span.start();
         busy(70);
         Span.end(start, "q:0:reduce");
         start = Span.start();

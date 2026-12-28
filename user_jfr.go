@@ -16,6 +16,7 @@ type userEvent struct {
 }
 
 type userCollector struct {
+	onUser     func(userEvent) error
 	counts     map[string]int
 	events     []userEvent
 	types      map[string]bool
@@ -25,7 +26,7 @@ type userCollector struct {
 }
 
 func newUserCollector(opts parseOpts) userCollector {
-	var d userCollector
+	d := userCollector{onUser: opts.onUser}
 	if opts.operation != nil {
 		d.operations = newOperationIndex(*opts.operation)
 	}
@@ -67,6 +68,10 @@ func (c *userCollector) add(p *parser.Parser, origin int64) error {
 		tid:         uint64(record.EventThread),
 		name:        name,
 		data:        record.Data,
+	}
+	if c.onUser != nil {
+		e.thread = resolveThread(p, record.EventThread)
+		return c.onUser(e)
 	}
 	if completion && !c.operations.add(e) {
 		retain = false
